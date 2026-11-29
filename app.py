@@ -676,7 +676,7 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
                 async with cl.Step(name=c["name"], type="tool") as step:
                     step.input = json.dumps(args, ensure_ascii=False)
                     step.output = str(out)[:3000]
-                results.append(str(out)[:6000])
+                results.append(str(out)[:8000])
         else:
             results = []
             for c, args in parsed_calls:

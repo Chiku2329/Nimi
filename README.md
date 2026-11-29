@@ -101,8 +101,10 @@ If a dedicated guest or storage secret is not set, the application derives a pur
 | `ZAI_API_KEY` | Enables the manually selectable Z.AI option |
 | `OLLAMA_API_KEY` | Enables the manually selectable Ollama Cloud option |
 | `OLLAMA_MODEL` | Optional Ollama model override; defaults to `deepseek-v4.1-flash` |
+| `TAVILY_API_KEY` | Optional Tavily search and bounded source extraction; only used when explicitly configured |
+| `NIMI_SEARXNG_URLS` | Optional semicolon-separated list of up to three trusted HTTPS SearXNG endpoints |
 
-Web search uses the application's configured search integration. Provider keys and quotas are managed by their respective services.
+Web research merges independent providers: optional SearXNG endpoints and Tavily, plus free Wikipedia, OpenAlex, PubMed, arXiv, and DDGS sources. See [Multi-provider Research Search](docs/MULTI_PROVIDER_RESEARCH.md) for configuration, privacy safeguards, and staging validation. Provider keys and quotas are managed by their respective services.
 
 ## Run locally
 

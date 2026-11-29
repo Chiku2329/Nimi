@@ -30,6 +30,18 @@ class ModelTarget:
     model: str
 
 
+
+def _is_tool_replay_bad_request(error: Exception, params: dict[str, Any]) -> bool:
+    """Retry only HTTP 400s that occur while replaying a completed tool exchange."""
+    if getattr(error, "status_code", None) != 400:
+        return False
+    messages = params.get("messages")
+    return isinstance(messages, list) and any(
+        isinstance(message, dict) and message.get("role") == "tool"
+        for message in messages
+    )
+
+
 def provider_error_details(error: Exception) -> str:
     """Return bounded provider diagnostics without logging credentials."""
     status = getattr(error, "status_code", None)
@@ -325,17 +337,19 @@ class ModelRouter:
             except Exception as error:
                 last_error = error
                 elapsed = time.perf_counter() - started_at
-                if not emitted:
+                replay_rejected = _is_tool_replay_bad_request(error, params)
+                if not emitted and not replay_rejected:
                     self._record_provider_failure(target, error)
-                if emitted or not is_retryable_provider_error(error):
+                if emitted or (not is_retryable_provider_error(error) and not replay_rejected):
                     print(
                         f"model stream failed: {target.name} after {elapsed:.2f}s "
                         f"({type(error).__name__}; {provider_error_details(error)})",
                         flush=True,
                     )
                     raise
+                reason = "tool replay rejected" if replay_rejected else "provider unavailable"
                 print(
-                    f"model provider unavailable before first chunk: {target.name} "
+                    f"model {reason} before first chunk: {target.name} "
                     f"after {elapsed:.2f}s ({type(error).__name__}; "
                     f"{provider_error_details(error)}); trying next free route",
                     flush=True,
