@@ -37,8 +37,8 @@ class SearchProviderTests(unittest.TestCase):
                 results = search_provider.search_text("public test query")
 
         self.assertEqual(len(results), 2)
-        self.assertEqual(results[0]["provider"], "DDGS")
-        self.assertEqual(results[1]["provider"], "Wikipedia")
+        self.assertEqual(results[0]["provider"], "Wikipedia")
+        self.assertEqual(results[1]["provider"], "DDGS")
 
     def test_one_provider_failure_does_not_block_another(self):
         with (
