@@ -15,7 +15,7 @@ MAX_RESULT_CHARS = 6000
 def _clean_text(value, limit):
     if not isinstance(value, str):
         return ""
-    value = " ".join("".join(ch for ch in value if ch.isprintable() or ch in "\\t\\n\\r").split())
+    value = " ".join("".join(ch for ch in value if ch.isprintable() or ch in "\t\n\r").split())
     return value[:limit]
 
 
