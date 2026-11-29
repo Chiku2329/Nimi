@@ -60,6 +60,19 @@ class SearchProviderTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["title"], "Available")
 
+    def test_google_news_provider_survives_ddgs_backend_failure(self):
+        with (
+            patch.object(search_provider, "_wikipedia_search", return_value=[]),
+            patch.object(search_provider, "_google_news_rss_search", return_value=[
+                {"title": "Independent news result", "href": "https://news.example.org/story",
+                 "body": "A test result", "provider": "Google News RSS"}
+            ]),
+            patch.object(search_provider, "_ddgs_search", side_effect=RuntimeError("offline")),
+        ):
+            results = search_provider.search_text("public test query")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider"], "Google News RSS")
+
     def test_invalid_query_is_rejected_without_network(self):
         self.assertEqual(search_provider.search_text(""), [])
         self.assertEqual(search_provider.search_text("x" * 301), [])
