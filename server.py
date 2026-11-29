@@ -15,6 +15,7 @@ from response_security import build_security_headers
 from file_storage import attachment_media_type, get_storage_client
 from health import check_database_ready
 from static_asset_cache import cache_control_for_asset
+from security import allow_guest_bootstrap
 
 from guest_auth import (
     COOKIE_MAX_AGE,
@@ -124,6 +125,23 @@ async def guest_auth(request: Request):
     identifier = guest_identifier_from_cookie(cookie_header)
     new_cookie = None
     if identifier is None:
+        # Use the ASGI peer address after Uvicorn's trusted-proxy handling.
+        # Never trust X-Forwarded-For directly in application code.
+        client_ip = request.client.host if request.client else ""
+        try:
+            allowed = await asyncio.to_thread(allow_guest_bootstrap, client_ip)
+        except Exception as error:
+            print("guest bootstrap rate limit failed:", type(error).__name__, flush=True)
+            return JSONResponse(
+                {"error": "Guest authentication is temporarily unavailable."},
+                status_code=503,
+            )
+        if not allowed:
+            return JSONResponse(
+                {"error": "Too many new guest sessions. Please wait a minute and try again."},
+                status_code=429,
+                headers={"Retry-After": "60", "Cache-Control": "no-store"},
+            )
         new_cookie = make_guest_cookie()
         identifier = guest_identifier_from_cookie(f"{COOKIE_NAME}={new_cookie}")
     if identifier is None:
