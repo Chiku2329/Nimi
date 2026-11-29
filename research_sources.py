@@ -9,7 +9,7 @@ MAX_TITLE_CHARS = 160
 MAX_SNIPPET_CHARS = 350
 MAX_DATE_CHARS = 48
 MAX_PROVIDER_CHARS = 40
-MAX_RESULT_CHARS = 6000
+MAX_RESULT_CHARS = 8500
 
 
 def _clean_text(value, limit):
@@ -69,6 +69,9 @@ def normalize_search_results(results):
         source = {"title": title, "url": url, "snippet": snippet, "published": published or None}
         if provider:
             source["provider"] = provider
+        extracted = _clean_text(item.get("raw_content"), 900)
+        if extracted:
+            source["content"] = extracted
         sources.append(source)
 
     payload = {
