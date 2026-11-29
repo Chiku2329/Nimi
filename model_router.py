@@ -16,8 +16,8 @@ from openai import AsyncOpenAI
 
 GEMINI_MODELS = ("gemini-flash-lite-latest", "gemini-flash-latest")
 ZAI_DEFAULT_MODEL = "glm-4.7-flash"
-OLLAMA_DEFAULT_MODEL = "deepseek-v4.1-flash"
 ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
+OLLAMA_DEFAULT_MODEL = "deepseek-v4.1-flash"
 OLLAMA_BASE_URL = "https://ollama.com/v1"
 OPENROUTER_FREE_MODEL = "openrouter/free"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -30,13 +30,9 @@ class ModelTarget:
     model: str
 
 
-def _is_tool_replay_bad_request(error: Exception, params: dict[str, Any]) -> bool:
-    """Detect provider 400s only when replaying a completed tool exchange.
 
-    Some OpenAI-compatible endpoints accept streamed tool calls but reject the
-    subsequent assistant/tool message sequence. In that narrow case, try the
-    next configured free route instead of failing the user's chat.
-    """
+def _is_tool_replay_bad_request(error: Exception, params: dict[str, Any]) -> bool:
+    """Retry only HTTP 400s that occur while replaying a completed tool exchange."""
     if getattr(error, "status_code", None) != 400:
         return False
     messages = params.get("messages")
@@ -67,6 +63,8 @@ def provider_error_details(error: Exception) -> str:
     if not message:
         message = str(getattr(error, "message", "") or "")
 
+    # Provider error text is untrusted. Redact common credential formats and
+    # credential-labelled values before putting a short excerpt in application logs.
     import re
 
     message = re.sub(
@@ -122,6 +120,8 @@ class ModelRouter:
         ollama_client: Any | None = None,
     ):
         self.gemini_client = gemini_client
+        # A short timeout on the primary prevents a degraded Flash endpoint
+        # from holding the user request for the full shared-client timeout.
         self.primary_client = (
             gemini_client.with_options(timeout=3.0)
             if callable(getattr(gemini_client, "with_options", None))
@@ -135,6 +135,7 @@ class ModelRouter:
         self.primary_cooldown_seconds = 120.0
         self.primary_cooldown_until = 0.0
         self.fallback_cooldown_until = 0.0
+        # In-process adaptive stats. Never store prompts, guest IDs, or content.
         self.provider_latency_ema: dict[str, float] = {}
         self.provider_successes: dict[str, int] = {}
         self.provider_failures: dict[str, int] = {}
@@ -150,14 +151,20 @@ class ModelRouter:
         zai_key = (zai_api_key or "").strip()
         if zai_key and self.zai_client is None:
             self.zai_client = AsyncOpenAI(
-                api_key=zai_key, base_url=ZAI_BASE_URL, timeout=7.0, max_retries=0
+                api_key=zai_key,
+                base_url=ZAI_BASE_URL,
+                timeout=7.0,
+                max_retries=0,
             )
 
         self.ollama_client = ollama_client
         ollama_key = (ollama_api_key or "").strip()
         if ollama_key and self.ollama_client is None:
             self.ollama_client = AsyncOpenAI(
-                api_key=ollama_key, base_url=OLLAMA_BASE_URL, timeout=15.0, max_retries=0
+                api_key=ollama_key,
+                base_url=OLLAMA_BASE_URL,
+                timeout=15.0,
+                max_retries=0,
             )
         self.ollama_model = (ollama_model or OLLAMA_DEFAULT_MODEL).strip()
         self.first_chunk_timeout_seconds[self.ollama_model] = 12.0
@@ -166,7 +173,10 @@ class ModelRouter:
         key = (openrouter_api_key or "").strip()
         if key and self.openrouter_client is None:
             self.openrouter_client = AsyncOpenAI(
-                api_key=key, base_url=OPENROUTER_BASE_URL, timeout=5.0, max_retries=0
+                api_key=key,
+                base_url=OPENROUTER_BASE_URL,
+                timeout=5.0,
+                max_retries=0,
             )
 
     def targets(self, preferred_model: str | None = None) -> list[ModelTarget]:
@@ -185,14 +195,23 @@ class ModelRouter:
             )
         ]
         if self.zai_client is not None and preferred_model == ZAI_DEFAULT_MODEL:
-            targets.append(ModelTarget("Z.AI (GLM-4.7-Flash)", self.zai_client, ZAI_DEFAULT_MODEL))
+            targets.append(
+                ModelTarget("Z.AI (GLM-4.7-Flash)", self.zai_client, ZAI_DEFAULT_MODEL)
+            )
         if self.ollama_client is not None and preferred_model == self.ollama_model:
-            targets.append(ModelTarget("Ollama Cloud (DeepSeek V4.1 Flash)", self.ollama_client, self.ollama_model))
+            targets.append(
+                ModelTarget("Ollama Cloud (DeepSeek V4.1 Flash)", self.ollama_client, self.ollama_model)
+            )
         if self.openrouter_client is not None:
-            targets.append(ModelTarget("OpenRouter Free", self.openrouter_client, OPENROUTER_FREE_MODEL))
+            targets.append(
+                ModelTarget("OpenRouter Free", self.openrouter_client, OPENROUTER_FREE_MODEL)
+            )
 
-        base_rank = {model: index for index, model in enumerate((*GEMINI_MODELS, OPENROUTER_FREE_MODEL))}
-
+        # Adapt free-provider order from recent first-token latency. Keep the
+        # safe default order until a provider has at least two successful samples.
+        base_rank = {model: index for index, model in enumerate(
+            (*GEMINI_MODELS, OPENROUTER_FREE_MODEL)
+        )}
         def score(target: ModelTarget) -> tuple[float, int]:
             samples = self.provider_successes.get(target.model, 0)
             rank = base_rank.get(target.model, 99)
@@ -201,10 +220,16 @@ class ModelRouter:
             latency = self.provider_latency_ema.get(target.model, 8.0)
             failures = self.provider_failures.get(target.model, 0)
             return (latency + failures * 2.5, rank)
-
         targets.sort(key=score)
+
+        # Flash-Lite is the default preference, not a lock: let adaptive
+        # metrics choose among free automatic routes after enough samples.
+        # Any other explicit selection (Flash, OpenRouter, Z.AI, Ollama) stays
+        # first so the model selector continues to behave predictably.
         if preferred_model != GEMINI_MODELS[0]:
-            selected = next((target for target in targets if target.model == preferred_model), None)
+            selected = next(
+                (target for target in targets if target.model == preferred_model), None
+            )
             if selected is not None:
                 targets.remove(selected)
                 targets.insert(0, selected)
@@ -222,7 +247,9 @@ class ModelRouter:
         self.provider_failures[model] = max(0, self.provider_failures.get(model, 0) - 1)
 
     def _record_provider_failure(self, target: ModelTarget, error: Exception) -> None:
-        self.provider_failures[target.model] = min(8, self.provider_failures.get(target.model, 0) + 1)
+        self.provider_failures[target.model] = min(
+            8, self.provider_failures.get(target.model, 0) + 1
+        )
         if target.model in GEMINI_MODELS and is_retryable_provider_error(error):
             cooldown_until = time.monotonic() + self.primary_cooldown_seconds
             if target.model == GEMINI_MODELS[0]:
@@ -243,7 +270,9 @@ class ModelRouter:
         last_error: Exception | None = None
         for target in self.targets(preferred):
             try:
-                response = await target.client.chat.completions.create(**params, model=target.model)
+                response = await target.client.chat.completions.create(
+                    **params, model=target.model
+                )
                 return response, target.name
             except Exception as error:
                 last_error = error
@@ -259,7 +288,7 @@ class ModelRouter:
         raise RuntimeError("No free model providers are configured.")
 
     async def stream_completion(self, **kwargs: Any) -> AsyncIterator[tuple[Any, str]]:
-        """Yield provider chunks immediately; retry before first chunk on supported fallback errors."""
+        """Yield provider chunks immediately; retry only before the first chunk."""
         params = dict(kwargs)
         params["stream"] = True
         preferred = params.pop("model", GEMINI_MODELS[0])
@@ -268,7 +297,9 @@ class ModelRouter:
             emitted = False
             started_at = time.perf_counter()
             try:
-                stream = await target.client.chat.completions.create(**params, model=target.model)
+                stream = await target.client.chat.completions.create(
+                    **params, model=target.model
+                )
                 iterator = stream.__aiter__()
                 try:
                     first_chunk = await asyncio.wait_for(
@@ -278,16 +309,26 @@ class ModelRouter:
                 except StopAsyncIteration:
                     return
                 except asyncio.TimeoutError:
-                    close_stream = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+                    close_stream = (
+                        getattr(stream, "close", None)
+                        or getattr(stream, "aclose", None)
+                    )
                     if callable(close_stream):
                         try:
                             await close_stream()
                         except Exception as close_error:
-                            print("model stream cleanup failed:", type(close_error).__name__, flush=True)
+                            print(
+                                "model stream cleanup failed:",
+                                type(close_error).__name__,
+                                flush=True,
+                            )
                     raise
                 elapsed = time.perf_counter() - started_at
                 self._record_provider_success(target, elapsed)
-                print(f"model first chunk: {target.name} after {elapsed:.2f}s", flush=True)
+                print(
+                    f"model first chunk: {target.name} after {elapsed:.2f}s",
+                    flush=True,
+                )
                 emitted = True
                 yield first_chunk, target.name
                 async for chunk in iterator:
