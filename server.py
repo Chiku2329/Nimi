@@ -57,6 +57,7 @@ async def serve_private_attachment(object_key: str, expires: int, signature: str
     try:
         path = get_storage_client().resolve_signed_file(object_key, expires, signature)
     except (ValueError, FileNotFoundError):
+        # Do not reveal whether an object key exists to an unauthenticated caller.
         raise HTTPException(status_code=404, detail="Attachment not found.") from None
 
     return FileResponse(
@@ -74,12 +75,18 @@ async def serve_private_attachment(object_key: str, expires: int, signature: str
 
 @app.middleware("http")
 async def send_login_page_to_guest_auth(request: Request, call_next):
+    # Chainlit redirects unauthenticated visitors to /login. Send browser
+    # navigations through the silent guest bootstrap instead of showing a form.
     if request.url.path.rstrip("/") == "/login" and "text/html" in request.headers.get("accept", ""):
         response = RedirectResponse(url="/guest-auth", status_code=303)
     else:
         response = await call_next(request)
 
+    # Add defensive browser headers to normal responses and redirects alike.
     response.headers.update(build_security_headers(is_https=request.url.scheme == "https"))
+
+    # Apply caching only to public static files; private app/API data remains
+    # governed by its existing no-store security headers.
     cache_policy = cache_control_for_asset(
         request.url.path, versioned=bool(request.query_params.get("v"))
     )
@@ -92,6 +99,8 @@ async def send_login_page_to_guest_auth(request: Request, call_next):
 @app.get("/favicon.ico", include_in_schema=False)
 @app.get("/favicon.svg", include_in_schema=False)
 async def nimi_favicon():
+    # Chainlit does not expose a favicon setting in config.toml. Serve Nimi's
+    # own infinity mark at the conventional browser favicon URLs instead.
     icon_path = Path(__file__).resolve().parent / "public" / "nimi-infinity.svg"
     return FileResponse(
         icon_path,
@@ -136,6 +145,7 @@ async def guest_auth(request: Request):
         new_cookie = make_guest_cookie()
         identifier = guest_identifier_from_cookie(f"{COOKIE_NAME}={new_cookie}")
     if identifier is None:
+        # Fail closed; never fall back to a shared anonymous identity.
         return JSONResponse(
             {"error": "Guest authentication is unavailable. Please contact the site owner."},
             status_code=503,
