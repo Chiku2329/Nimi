@@ -1,36 +1,257 @@
-"""Resilient public web search using independent DDGS backends.
+"""Multi-provider web and research search with bounded, free-first fallbacks.
 
-A failing search engine must not prevent trying the next configured engine.
-No API keys or personal data are logged.
+Providers are independent: configured SearXNG instances, optional Tavily,
+Wikipedia's public API, OpenAlex for scholarly queries, and DDGS as a final
+general-web fallback. Credentials and search queries are never logged.
 """
+from __future__ import annotations
+
+import concurrent.futures
+import html
+import os
+import re
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
 
 SEARCH_BACKENDS = ("duckduckgo", "brave", "yahoo")
 SEARCH_TIMEOUT_SECONDS = 5
-MAX_SEARCH_RESULTS = 5
+MAX_SEARCH_RESULTS = 8
+MAX_SEARXNG_ENDPOINTS = 3
+MAX_ENDPOINT_CHARS = 300
+ACADEMIC_QUERY_RE = re.compile(
+    r"\\b(research paper|academic|scholarly|journal|study|studies|"
+    r"peer.?reviewed|scientific|citation|arxiv|pubmed|clinical trial)\\b",
+    re.IGNORECASE,
+)
 
 
-def search_text(query):
-    """Return results from the first working public backend, or an empty list."""
+def _clean(value, limit=500):
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:limit]
+
+
+def _safe_searxng_endpoint(value):
+    """Accept only explicitly configured HTTPS public host endpoints."""
+    if not isinstance(value, str) or len(value) > MAX_ENDPOINT_CHARS:
+        return ""
+    try:
+        parsed = urlsplit(value.strip())
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if (
+            parsed.scheme != "https"
+            or not host
+            or "." not in host
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.query
+            or parsed.fragment
+            or host in {"localhost", "localhost.localdomain"}
+            or host.endswith((".localhost", ".local", ".internal", ".test"))
+        ):
+            return ""
+        path = parsed.path.rstrip("/")
+        return urlunsplit(("https", host, path, "", ""))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _http_json(method, url, *, params=None, json_body=None, headers=None):
+    with httpx.Client(
+        timeout=httpx.Timeout(SEARCH_TIMEOUT_SECONDS, connect=2.0),
+        follow_redirects=False,
+        limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+        headers={"User-Agent": "NimiResearch/1.0 (+https://github.com/Chiku2329/Nimi)"},
+    ) as client:
+        response = client.request(
+            method, url, params=params, json=json_body, headers=headers
+        )
+        response.raise_for_status()
+        if len(response.content) > 1_000_000:
+            raise ValueError("search response too large")
+        return response.json()
+
+
+def _searxng_search(query, endpoint):
+    payload = _http_json(
+        "GET", endpoint + "/search",
+        params={"q": query, "format": "json", "categories": "general"},
+    )
+    rows = payload.get("results", []) if isinstance(payload, dict) else []
+    return [
+        {
+            "title": _clean(row.get("title"), 160),
+            "href": row.get("url"),
+            "body": _clean(row.get("content"), 350),
+            "date": _clean(row.get("publishedDate"), 48),
+            "provider": "SearXNG",
+        }
+        for row in rows[:MAX_SEARCH_RESULTS]
+        if isinstance(row, dict)
+    ]
+
+
+def _tavily_search(query):
+    key = os.environ.get("TAVILY_API_KEY", "").strip()
+    if not key:
+        return []
+    payload = _http_json(
+        "POST", "https://api.tavily.com/search",
+        json_body={
+            "api_key": key,
+            "query": query,
+            "search_depth": "basic",
+            "topic": "general",
+            "max_results": MAX_SEARCH_RESULTS,
+            "include_answer": False,
+            "include_raw_content": False,
+        },
+    )
+    rows = payload.get("results", []) if isinstance(payload, dict) else []
+    return [
+        {
+            "title": _clean(row.get("title"), 160),
+            "href": row.get("url"),
+            "body": _clean(row.get("content"), 350),
+            "date": _clean(row.get("published_date"), 48),
+            "provider": "Tavily",
+        }
+        for row in rows[:MAX_SEARCH_RESULTS]
+        if isinstance(row, dict)
+    ]
+
+
+def _wikipedia_search(query):
+    payload = _http_json(
+        "GET", "https://en.wikipedia.org/w/api.php",
+        params={
+            "action": "query", "list": "search", "srsearch": query,
+            "format": "json", "srlimit": 4, "utf8": 1,
+        },
+    )
+    rows = payload.get("query", {}).get("search", []) if isinstance(payload, dict) else []
+    results = []
+    for row in rows[:4]:
+        if not isinstance(row, dict):
+            continue
+        title = _clean(row.get("title"), 160)
+        snippet = re.sub(r"<[^>]*>", " ", str(row.get("snippet") or ""))
+        snippet = html.unescape(_clean(snippet, 350))
+        if title:
+            results.append({
+                "title": title,
+                "href": "https://en.wikipedia.org/wiki/" + title.replace(" ", "_"),
+                "body": snippet,
+                "provider": "Wikipedia",
+            })
+    return results
+
+
+def _openalex_search(query):
+    payload = _http_json(
+        "GET", "https://api.openalex.org/works",
+        params={"search": query, "per-page": 4, "select": "id,doi,title,publication_date,primary_location"},
+    )
+    rows = payload.get("results", []) if isinstance(payload, dict) else []
+    results = []
+    for row in rows[:4]:
+        if not isinstance(row, dict):
+            continue
+        location = row.get("primary_location") or {}
+        landing = location.get("landing_page_url") if isinstance(location, dict) else None
+        url = row.get("doi") or landing or row.get("id")
+        if isinstance(url, str) and url.startswith("https://doi.org/"):
+            pass
+        elif isinstance(url, str) and url.startswith("http://doi.org/"):
+            url = "https://doi.org/" + url.split("doi.org/", 1)[1]
+        title = _clean(row.get("title"), 160)
+        if title and isinstance(url, str) and url.startswith("https://"):
+            results.append({
+                "title": title,
+                "href": url,
+                "body": "Scholarly work indexed by OpenAlex.",
+                "date": _clean(row.get("publication_date"), 48),
+                "provider": "OpenAlex",
+            })
+    return results
+
+
+def _ddgs_search(query):
     from ddgs import DDGS
 
     failures = []
     for backend in SEARCH_BACKENDS:
         try:
             with DDGS(timeout=SEARCH_TIMEOUT_SECONDS) as search:
-                results = search.text(
-                    query,
-                    max_results=MAX_SEARCH_RESULTS,
-                    backend=backend,
+                rows = search.text(
+                    query, max_results=MAX_SEARCH_RESULTS, backend=backend
                 )
-            if results:
-                return results
+            if rows:
+                return [
+                    {**row, "provider": "DuckDuckGo-compatible"}
+                    for row in rows if isinstance(row, dict)
+                ]
         except Exception as exc:
-            # Keep diagnostics bounded and avoid logging the query or exception
-            # message, which may contain user search terms or request URLs.
             failures.append(f"{backend}:{type(exc).__name__}")
+    if failures:
+        print("DDGS search backends exhausted:", ", ".join(failures), flush=True)
+    return []
+
+
+def search_text(query):
+    """Search independent providers concurrently and merge their results.
+
+    SearXNG URLs and Tavily are opt-in deployment settings. Wikipedia is a
+    free reference source; OpenAlex is added for explicit academic queries.
+    DDGS remains a fallback, not a single point of failure.
+    """
+    if not isinstance(query, str) or not query.strip() or len(query) > 300:
+        return []
+
+    providers = []
+    endpoints = [
+        _safe_searxng_endpoint(item)
+        for item in os.environ.get("NIMI_SEARXNG_URLS", "").split(";")
+    ]
+    for endpoint in [item for item in endpoints if item][:MAX_SEARXNG_ENDPOINTS]:
+        providers.append(("searxng", lambda endpoint=endpoint: _searxng_search(query, endpoint)))
+
+    if os.environ.get("TAVILY_API_KEY", "").strip():
+        providers.append(("tavily", lambda: _tavily_search(query)))
+
+    providers.append(("wikipedia", lambda: _wikipedia_search(query)))
+    if ACADEMIC_QUERY_RE.search(query):
+        providers.append(("openalex", lambda: _openalex_search(query)))
+    providers.append(("ddgs", lambda: _ddgs_search(query)))
+
+    merged = []
+    seen = set()
+    failures = []
+    # All independent providers run concurrently; slow or broken providers
+    # cannot block the other providers beyond the shared bounded wait.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(providers))) as pool:
+        futures = [(name, pool.submit(search)) for name, search in providers]
+        for name, future in futures:
+            try:
+                rows = future.result(timeout=SEARCH_TIMEOUT_SECONDS + 2)
+                for row in rows or []:
+                    if not isinstance(row, dict):
+                        continue
+                    url = row.get("href") or row.get("url")
+                    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+                        continue
+                    canonical = url.split("#", 1)[0].rstrip("/")
+                    if canonical in seen:
+                        continue
+                    seen.add(canonical)
+                    merged.append(row)
+            except Exception as exc:
+                failures.append(f"{name}:{type(exc).__name__}")
 
     if failures:
-        print("web search backends exhausted:", ", ".join(failures), flush=True)
-    else:
-        print("web search returned no results from configured backends", flush=True)
-    return []
+        print("research providers unavailable:", ", ".join(failures), flush=True)
+    if not merged and not failures:
+        print("research providers returned no results", flush=True)
+    return merged[:MAX_SEARCH_RESULTS]
