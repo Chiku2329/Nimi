@@ -240,5 +240,33 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(router.targets()[1].client.timeout, 4.0)
 
 
+
+    async def test_tool_replay_bad_request_falls_back_to_openrouter_free(self):
+        gemini = self.make_client([ProviderError(400), ProviderError(400)])
+        openrouter = self.make_client([DelayedStream(0)])
+        router = ModelRouter(gemini, openrouter_client=openrouter)
+        received_routes = []
+        async for _, route in router.stream_completion(
+            model=GEMINI_MODELS[0],
+            messages=[
+                {"role": "assistant", "tool_calls": [{"id": "call_1"}]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "search results"},
+            ],
+        ):
+            received_routes.append(route)
+        self.assertEqual(received_routes, ["OpenRouter Free"])
+        self.assertEqual(gemini.chat.completions.create.await_count, 2)
+        self.assertEqual(openrouter.chat.completions.create.await_count, 1)
+
+    async def test_bad_request_without_tool_replay_does_not_fall_back(self):
+        gemini = self.make_client([ProviderError(400)])
+        openrouter = self.make_client([DelayedStream(0)])
+        router = ModelRouter(gemini, openrouter_client=openrouter)
+        with self.assertRaises(ProviderError):
+            async for _ in router.stream_completion(messages=[{"role": "user", "content": "hello"}]):
+                pass
+        self.assertEqual(openrouter.chat.completions.create.await_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
