@@ -6,6 +6,17 @@
 *.db
 *.sqlite
 *.sqlite3
+*.pem
+*.key
+*.p12
+*.pfx
+.git-credentials
+.netrc
+.ssh
+.aws
+.config/gcloud
+.secrets
+secrets
 /data
 .files
 __pycache__
