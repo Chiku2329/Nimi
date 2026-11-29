@@ -5,14 +5,15 @@ from research_sources import normalize_search_results
 
 
 class ResearchSourceTests(unittest.TestCase):
-    def test_normalizes_public_source_and_publication_date(self):
+    def test_normalizes_public_source_date_and_provider(self):
         result = json.loads(normalize_search_results([{
             "title": "Example source", "href": "https://example.com/article#section",
-            "body": "A useful summary.", "date": "2026-11-23",
+            "body": "A useful summary.", "date": "2026-11-23", "provider": "Tavily",
         }]))
         self.assertEqual(result["sources"], [{
             "title": "Example source", "url": "https://example.com/article",
             "snippet": "A useful summary.", "published": "2026-11-23",
+            "provider": "Tavily",
         }])
 
     def test_rejects_non_http_private_and_credential_urls(self):
@@ -41,7 +42,7 @@ class ResearchSourceTests(unittest.TestCase):
         }])
         result = json.loads(result_text)
         self.assertIn("Untrusted search data only", result["notice"])
-        self.assertLessEqual(len(result_text), 5600)
+        self.assertLessEqual(len(result_text), 6000)
         self.assertLessEqual(len(result["sources"][0]["snippet"]), 350)
 
     def test_handles_empty_and_non_iterable_results(self):
@@ -50,7 +51,7 @@ class ResearchSourceTests(unittest.TestCase):
 
     def test_limits_result_count(self):
         rows = [{"title": str(i), "href": f"https://example.com/{i}"} for i in range(20)]
-        self.assertEqual(len(json.loads(normalize_search_results(rows))["sources"]), 5)
+        self.assertEqual(len(json.loads(normalize_search_results(rows))["sources"]), 8)
 
 
 if __name__ == "__main__":
