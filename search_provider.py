@@ -254,6 +254,29 @@ def _ddgs_search(query):
     return []
 
 
+def _result_score(row, query):
+    """Prefer relevant results while keeping provider provenance in the ranking."""
+    provider_weights = {
+        "Tavily": 2.0,
+        "SearXNG": 1.6,
+        "DuckDuckGo-compatible": 1.3,
+        "OpenAlex": 1.5,
+        "PubMed": 1.5,
+        "arXiv": 1.5,
+        "Wikipedia": 1.0,
+    }
+    terms = set(re.findall(r"[a-z0-9]{3,}", query.casefold()))
+    title = _clean(row.get("title", "")).casefold()
+    snippet = _clean(row.get("body", "")).casefold()
+    title_terms = set(re.findall(r"[a-z0-9]{3,}", title))
+    body_terms = set(re.findall(r"[a-z0-9]{3,}", snippet))
+    if not terms:
+        relevance = 0.0
+    else:
+        relevance = len(terms & title_terms) * 2.0 + len(terms & body_terms) * 0.5
+    return provider_weights.get(row.get("provider"), 0.5) + relevance
+
+
 def search_text(query):
     """Search independent providers concurrently and merge their results.
 
@@ -312,4 +335,5 @@ def search_text(query):
         print("research providers unavailable:", ", ".join(failures), flush=True)
     if not merged and not failures:
         print("research providers returned no results", flush=True)
+    merged.sort(key=lambda row: _result_score(row, query), reverse=True)
     return merged[:MAX_SEARCH_RESULTS]
