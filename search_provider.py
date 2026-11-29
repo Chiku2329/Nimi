@@ -20,8 +20,8 @@ MAX_SEARCH_RESULTS = 8
 MAX_SEARXNG_ENDPOINTS = 3
 MAX_ENDPOINT_CHARS = 300
 ACADEMIC_QUERY_RE = re.compile(
-    r"\\b(research paper|academic|scholarly|journal|study|studies|"
-    r"peer.?reviewed|scientific|citation|arxiv|pubmed|clinical trial)\\b",
+    r"\b(research paper|academic|scholarly|journal|study|studies|"
+    r"peer.?reviewed|scientific|citation|arxiv|pubmed|clinical trial)\b",
     re.IGNORECASE,
 )
 
