@@ -26,11 +26,10 @@ class ReadinessTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not initialized"):
                 check_database_ready(data_dir=directory)
 
-    def test_postgres_probe_uses_select_one_and_short_timeout(self):
+    def test_postgres_probe_uses_select_one_short_timeout_and_closes_connection(self):
         cursor = MagicMock()
         cursor.fetchone.return_value = (1,)
         connection = MagicMock()
-        connection.__enter__.return_value = connection
         connection.cursor.return_value.__enter__.return_value = cursor
         with patch("psycopg2.connect", return_value=connection) as connect:
             self.assertTrue(
@@ -40,6 +39,17 @@ class ReadinessTests(unittest.TestCase):
             "postgresql://user:pass@db.example/nimi", connect_timeout=3
         )
         cursor.execute.assert_called_once_with("SELECT 1")
+        connection.close.assert_called_once_with()
+
+    def test_postgres_connection_closes_when_query_fails(self):
+        cursor = MagicMock()
+        cursor.execute.side_effect = RuntimeError("database query failed")
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch("psycopg2.connect", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "database query failed"):
+                check_database_ready("postgresql://user:pass@db.example/nimi")
+        connection.close.assert_called_once_with()
 
 
 if __name__ == "__main__":

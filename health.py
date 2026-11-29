@@ -17,10 +17,16 @@ def check_database_ready(database_url: str | None = None, data_dir: str | None =
         # The application uses asyncpg's SQLAlchemy URL elsewhere; psycopg2
         # needs the standard PostgreSQL scheme for this short read-only probe.
         conninfo = url.replace("postgresql+asyncpg://", "postgresql://", 1)
-        with psycopg2.connect(conninfo, connect_timeout=3) as connection:
+        connection = psycopg2.connect(conninfo, connect_timeout=3)
+        try:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
                 return cursor.fetchone() == (1,)
+        finally:
+            # psycopg2's connection context manager manages transactions but
+            # does not close the connection. Readiness is polled frequently,
+            # so explicitly release every connection, including on query errors.
+            connection.close()
 
     directory = Path(data_dir if data_dir is not None else os.environ.get("DATA_DIR", ".")).expanduser()
     database_path = directory / "chat.db"
