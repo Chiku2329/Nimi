@@ -671,19 +671,14 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
                 run_tool(c["name"], args, allowed_tools)
                 for c, args in parsed_calls
             ])
-            results = []
-            for (c, args), out in zip(parsed_calls, outputs):
-                async with cl.Step(name=c["name"], type="tool") as step:
-                    step.input = json.dumps(args, ensure_ascii=False)
-                    step.output = str(out)[:3000]
-                results.append(str(out)[:8000])
+            # Execute tools internally. Do not create visible Chainlit tool
+            # steps: raw arguments and provider output belong in the model
+            # context, never in the user's chat transcript.
+            results = [str(out)[:8000] for out in outputs]
         else:
             results = []
             for c, args in parsed_calls:
-                async with cl.Step(name=c["name"], type="tool") as step:
-                    step.input = json.dumps(args, ensure_ascii=False)
-                    out = await run_tool(c["name"], args, allowed_tools)
-                    step.output = str(out)[:3000]
+                out = await run_tool(c["name"], args, allowed_tools)
                 results.append(str(out)[:6000])
 
         # Gemini's OpenAI-compatible endpoint can reject replayed tool-role
