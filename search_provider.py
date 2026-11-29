@@ -232,6 +232,37 @@ def _arxiv_search(query):
     return results
 
 
+def _google_news_rss_search(query):
+    """Use Google's public News RSS as an independent no-key fallback."""
+    response = httpx.get(
+        "https://news.google.com/rss/search",
+        params={"q": query, "hl": "en", "gl": "US", "ceid": "US:en"},
+        timeout=httpx.Timeout(SEARCH_TIMEOUT_SECONDS, connect=2.0),
+        follow_redirects=False,
+        headers={"User-Agent": "NimiResearch/1.0"},
+    )
+    response.raise_for_status()
+    if len(response.content) > 1_000_000:
+        raise ValueError("news RSS response too large")
+    from defusedxml import ElementTree as ET
+
+    root = ET.fromstring(response.content)
+    results = []
+    for item in root.findall("./channel/item")[:MAX_SEARCH_RESULTS]:
+        title = _clean(item.findtext("title", default=""), 160)
+        href = _clean(item.findtext("link", default=""), 500)
+        description = item.findtext("description", default="")
+        description = html.unescape(re.sub(r"<[^>]*>", " ", description))
+        body = _clean(description, 350)
+        date = _clean(item.findtext("pubDate", default=""), 48)
+        if title and href.startswith("https://"):
+            results.append({
+                "title": title, "href": href, "body": body,
+                "date": date, "provider": "Google News RSS",
+            })
+    return results
+
+
 def _ddgs_search(query):
     from ddgs import DDGS
 
@@ -299,6 +330,7 @@ def search_text(query):
         providers.append(("tavily", lambda: _tavily_search(query)))
 
     providers.append(("wikipedia", lambda: _wikipedia_search(query)))
+    providers.append(("google_news_rss", lambda: _google_news_rss_search(query)))
     if ACADEMIC_QUERY_RE.search(query):
         providers.extend([
             ("openalex", lambda: _openalex_search(query)),
