@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import html
+import ipaddress
 import os
 import re
 from urllib.parse import urlsplit, urlunsplit
@@ -52,6 +53,11 @@ def _safe_searxng_endpoint(value):
             or host.endswith((".localhost", ".local", ".internal", ".test"))
         ):
             return ""
+        try:
+            if not ipaddress.ip_address(host).is_global:
+                return ""
+        except ValueError:
+            pass
         path = parsed.path.rstrip("/")
         return urlunsplit(("https", host, path, "", ""))
     except (TypeError, ValueError):
@@ -106,7 +112,7 @@ def _tavily_search(query):
             "topic": "general",
             "max_results": MAX_SEARCH_RESULTS,
             "include_answer": False,
-            "include_raw_content": False,
+            "include_raw_content": "markdown",
         },
     )
     rows = payload.get("results", []) if isinstance(payload, dict) else []
@@ -115,6 +121,7 @@ def _tavily_search(query):
             "title": _clean(row.get("title"), 160),
             "href": row.get("url"),
             "body": _clean(row.get("content"), 350),
+            "raw_content": _clean(row.get("raw_content"), 1200),
             "date": _clean(row.get("published_date"), 48),
             "provider": "Tavily",
         }
