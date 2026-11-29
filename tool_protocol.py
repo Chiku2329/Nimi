@@ -38,7 +38,7 @@ def build_tool_exchange(assistant_text, calls, results, round_no):
         tool_messages.append({
             "role": "tool",
             "tool_call_id": call_id,
-            "content": str(result)[:6000],
+            "content": str(result)[:8000],
         })
 
     assistant_message = {
