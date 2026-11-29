@@ -214,7 +214,7 @@ def _arxiv_search(query):
     response.raise_for_status()
     if len(response.content) > 1_000_000:
         raise ValueError("arXiv response too large")
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as ET
 
     root = ET.fromstring(response.text)
     namespace = {"atom": "http://www.w3.org/2005/Atom"}
