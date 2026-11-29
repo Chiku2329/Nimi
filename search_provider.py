@@ -185,6 +185,53 @@ def _openalex_search(query):
     return results
 
 
+def _pubmed_search(query):
+    payload = _http_json(
+        "GET", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+        params={"db": "pubmed", "term": query, "retmode": "json", "retmax": 4},
+    )
+    ids = payload.get("esearchresult", {}).get("idlist", []) if isinstance(payload, dict) else []
+    results = []
+    for pmid in ids[:4]:
+        if isinstance(pmid, str) and pmid.isdigit():
+            results.append({
+                "title": "PubMed biomedical literature record",
+                "href": "https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/",
+                "body": "Biomedical literature record indexed by PubMed.",
+                "provider": "PubMed",
+            })
+    return results
+
+
+def _arxiv_search(query):
+    response = httpx.get(
+        "https://export.arxiv.org/api/query",
+        params={"search_query": "all:" + query, "start": 0, "max_results": 4},
+        timeout=httpx.Timeout(SEARCH_TIMEOUT_SECONDS, connect=2.0),
+        follow_redirects=False,
+        headers={"User-Agent": "NimiResearch/1.0"},
+    )
+    response.raise_for_status()
+    if len(response.content) > 1_000_000:
+        raise ValueError("arXiv response too large")
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(response.text)
+    namespace = {"atom": "http://www.w3.org/2005/Atom"}
+    results = []
+    for entry in root.findall("atom:entry", namespace)[:4]:
+        title = _clean(entry.findtext("atom:title", default="", namespaces=namespace), 160)
+        url = _clean(entry.findtext("atom:id", default="", namespaces=namespace), 500)
+        summary = _clean(entry.findtext("atom:summary", default="", namespaces=namespace), 350)
+        published = _clean(entry.findtext("atom:published", default="", namespaces=namespace), 48)
+        if title and url.startswith("https://arxiv.org/"):
+            results.append({
+                "title": title, "href": url, "body": summary,
+                "date": published, "provider": "arXiv",
+            })
+    return results
+
+
 def _ddgs_search(query):
     from ddgs import DDGS
 
@@ -230,7 +277,11 @@ def search_text(query):
 
     providers.append(("wikipedia", lambda: _wikipedia_search(query)))
     if ACADEMIC_QUERY_RE.search(query):
-        providers.append(("openalex", lambda: _openalex_search(query)))
+        providers.extend([
+            ("openalex", lambda: _openalex_search(query)),
+            ("pubmed", lambda: _pubmed_search(query)),
+            ("arxiv", lambda: _arxiv_search(query)),
+        ])
     providers.append(("ddgs", lambda: _ddgs_search(query)))
 
     merged = []
