@@ -3,9 +3,18 @@ import unittest
 from unittest.mock import patch
 
 import search_provider
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
 
 
 class SearchProviderTests(unittest.TestCase):
+    def test_safe_xml_parser_rejects_entity_expansion_payload(self):
+        malicious = '''<?xml version="1.0"?>
+        <!DOCTYPE data [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+        <data>&xxe;</data>'''
+        with self.assertRaises(DefusedXmlException):
+            SafeET.fromstring(malicious)
+
     def test_rejects_unsafe_searxng_endpoints(self):
         for endpoint in (
             "http://search.example.com",
