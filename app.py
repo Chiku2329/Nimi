@@ -29,6 +29,7 @@ from chat_titles import make_chat_title
 from untrusted_content import UNTRUSTED_CONTENT_INSTRUCTIONS, format_untrusted_attachment
 from tool_protocol import build_tool_exchange
 from research_sources import normalize_search_results
+from search_provider import search_text
 from search_cache import WebSearchCache
 
 client = AsyncOpenAI(
@@ -309,18 +310,13 @@ def get_time(timezone_name: str):
     )
 
 
-def _search(query):
-    from ddgs import DDGS
-    return DDGS().text(query, max_results=5)
-
-
 search_cache = WebSearchCache()
 
 
 async def web_search(query: str):
     async def perform_search(search_query: str):
         try:
-            results = await asyncio.to_thread(_search, search_query)
+            results = await asyncio.to_thread(search_text, search_query)
         except Exception as exc:
             print("web search failed:", type(exc).__name__, flush=True)
             return normalize_search_results([])
