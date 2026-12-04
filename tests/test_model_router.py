@@ -211,6 +211,21 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         with patch("model_router.time.monotonic", return_value=1121.0):
             self.assertEqual(router.targets()[0].model, "gemini-flash-lite-latest")
 
+    async def test_all_gemini_circuits_open_still_allows_one_recovery_probe(self):
+        response = object()
+        gemini = self.make_client([response])
+        router = ModelRouter(gemini)
+        with patch("model_router.time.monotonic", return_value=1000.0):
+            router.primary_cooldown_until = 1120.0
+            router.fallback_cooldown_until = 1130.0
+            targets = router.targets()
+            self.assertEqual(len(targets), 1)
+            self.assertEqual(targets[0].model, GEMINI_MODELS[0])
+            result, route = await router.create_completion(messages=[])
+        self.assertIs(result, response)
+        self.assertIn(GEMINI_MODELS[0], route)
+        self.assertEqual(gemini.chat.completions.create.await_count, 1)
+
     async def test_first_chunk_deadline_fails_over_to_openrouter_not_ollama(self):
         gemini = self.make_client([DelayedStream(0.05), DelayedStream(0.05)])
         ollama = self.make_client([DelayedStream(0)])
@@ -236,8 +251,10 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
             chat=gemini.chat, timeout=kwargs["timeout"]
         )
         router = ModelRouter(gemini)
-        self.assertEqual(router.targets()[0].client.timeout, 3.0)
-        self.assertEqual(router.targets()[1].client.timeout, 4.0)
+        self.assertEqual(router.targets()[0].client.timeout, 10.0)
+        self.assertEqual(router.targets()[1].client.timeout, 10.0)
+        self.assertEqual(router.first_chunk_timeout_seconds[GEMINI_MODELS[0]], 8.0)
+        self.assertEqual(router.first_chunk_timeout_seconds[GEMINI_MODELS[1]], 8.0)
 
 
 
