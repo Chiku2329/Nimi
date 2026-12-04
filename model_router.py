@@ -195,10 +195,11 @@ class ModelRouter:
             )
         ]
         # A circuit breaker must not turn configured providers into "no
-        # providers configured". If every Gemini route is cooling down and
-        # no optional free fallback is available, allow one half-open probe
-        # against the route whose cooldown expires first. A fresh failure
-        # re-opens that route; a success naturally restores normal routing.
+        # providers configured". If every Gemini route is cooling down,
+        # allow a half-open recovery probe against the route whose cooldown
+        # expires first. A fresh failure re-opens that route; a success
+        # naturally restores normal routing. This is per request, not a
+        # cross-worker concurrency lock.
         if not any(target.model in GEMINI_MODELS for target in targets):
             probe_index = min(
                 range(len(GEMINI_MODELS)),
