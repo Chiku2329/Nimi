@@ -123,12 +123,12 @@ class ModelRouter:
         # A short timeout on the primary prevents a degraded Flash endpoint
         # from holding the user request for the full shared-client timeout.
         self.primary_client = (
-            gemini_client.with_options(timeout=3.0)
+            gemini_client.with_options(timeout=10.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
         self.fallback_gemini_client = (
-            gemini_client.with_options(timeout=4.0)
+            gemini_client.with_options(timeout=10.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
@@ -141,8 +141,8 @@ class ModelRouter:
         self.provider_failures: dict[str, int] = {}
         self.latency_ema_alpha = 0.35
         self.first_chunk_timeout_seconds = {
-            "gemini-flash-lite-latest": 2.5,
-            "gemini-flash-latest": 2.5,
+            "gemini-flash-lite-latest": 8.0,
+            "gemini-flash-latest": 8.0,
             ZAI_DEFAULT_MODEL: 6.0,
             OLLAMA_DEFAULT_MODEL: 12.0,
             OPENROUTER_FREE_MODEL: 4.0,
@@ -194,6 +194,25 @@ class ModelRouter:
                 or (index == 1 and now < self.fallback_cooldown_until)
             )
         ]
+        # A circuit breaker must not turn configured providers into "no
+        # providers configured". If every Gemini route is cooling down and
+        # no optional free fallback is available, allow one half-open probe
+        # against the route whose cooldown expires first. A fresh failure
+        # re-opens that route; a success naturally restores normal routing.
+        if not targets and self.openrouter_client is None:
+            probe_index = min(
+                range(len(GEMINI_MODELS)),
+                key=lambda index: (
+                    self.primary_cooldown_until
+                    if index == 0 else self.fallback_cooldown_until
+                ),
+            )
+            probe_model = GEMINI_MODELS[probe_index]
+            targets.append(ModelTarget(
+                f"Google Gemini ({probe_model})",
+                self.primary_client if probe_index == 0 else self.fallback_gemini_client,
+                probe_model,
+            ))
         if self.zai_client is not None and preferred_model == ZAI_DEFAULT_MODEL:
             targets.append(
                 ModelTarget("Z.AI (GLM-4.7-Flash)", self.zai_client, ZAI_DEFAULT_MODEL)
