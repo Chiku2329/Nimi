@@ -199,7 +199,7 @@ class ModelRouter:
         # no optional free fallback is available, allow one half-open probe
         # against the route whose cooldown expires first. A fresh failure
         # re-opens that route; a success naturally restores normal routing.
-        if not targets and self.openrouter_client is None:
+        if not any(target.model in GEMINI_MODELS for target in targets):
             probe_index = min(
                 range(len(GEMINI_MODELS)),
                 key=lambda index: (
