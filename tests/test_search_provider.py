@@ -2,6 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+import httpx
 import search_provider
 from defusedxml import ElementTree as SafeET
 from defusedxml.common import DefusedXmlException
@@ -100,6 +101,22 @@ class SearchProviderTests(unittest.TestCase):
         with patch("ddgs.DDGS", FakeDDGS):
             rows = search_provider._ddgs_search("test query")
         self.assertEqual(rows[0]["provider"], "DuckDuckGo-compatible")
+
+    def test_http_status_failures_are_logged_without_query_or_url(self):
+        request = httpx.Request("GET", "https://example.org/search")
+        response = httpx.Response(429, request=request)
+        error = httpx.HTTPStatusError("rate limited", request=request, response=response)
+        with (
+            patch.object(search_provider, "_wikipedia_search", side_effect=error),
+            patch.object(search_provider, "_ddgs_search", return_value=[
+                {"title": "Fallback", "href": "https://results.example.org", "provider": "DDGS"}
+            ]),
+            patch("builtins.print") as log,
+        ):
+            rows = search_provider.search_text("private test query")
+        self.assertEqual(rows[0]["title"], "Fallback")
+        self.assertTrue(any("wikipedia:http_429" in str(call.args) for call in log.call_args_list))
+        self.assertFalse(any("private test query" in str(call.args) for call in log.call_args_list))
 
     def test_invalid_query_is_rejected_without_network(self):
         self.assertEqual(search_provider.search_text(""), [])
