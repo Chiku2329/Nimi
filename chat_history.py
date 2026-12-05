@@ -46,3 +46,39 @@ def history_user_entry(user_text: str, attachment_names=None) -> dict[str, str]:
     if names:
         content += "\n[Attached files: " + ", ".join(names) + "]"
     return {"role": "user", "content": content}
+
+
+def prompt_size_breakdown(messages) -> dict[str, int]:
+    """Count prompt sections without logging any prompt contents."""
+    items = list(messages or [])
+    system_chars = sum(
+        len(item.get("content", "")) for item in items
+        if isinstance(item, dict) and item.get("role") == "system"
+        and isinstance(item.get("content", ""), str)
+    )
+    history_chars = sum(
+        len(item.get("content", "")) for item in items[1:-1]
+        if isinstance(item, dict) and isinstance(item.get("content", ""), str)
+    )
+    user_text_chars = 0
+    image_payload_chars = 0
+    if items:
+        current = items[-1].get("content", "") if isinstance(items[-1], dict) else ""
+        if isinstance(current, str):
+            user_text_chars = len(current)
+        elif isinstance(current, list):
+            for part in current:
+                if not isinstance(part, dict):
+                    continue
+                text_value = part.get("text")
+                if isinstance(text_value, str):
+                    user_text_chars += len(text_value)
+                image = part.get("image_url")
+                if isinstance(image, dict) and isinstance(image.get("url"), str):
+                    image_payload_chars += len(image["url"])
+    return {
+        "system_chars": system_chars,
+        "history_chars": history_chars,
+        "user_text_chars": user_text_chars,
+        "image_payload_chars": image_payload_chars,
+    }
