@@ -789,7 +789,7 @@ async def main(message: cl.Message):
     allowed_tools = get_allowed_tools(selected_profile, settings["tools"])
 
     user_text = message.content
-    image_parts, image_names = [], []
+    image_parts = []
     try:
         uploads = validate_upload_batch(message.elements or [])
     except UploadRejected as e:
@@ -801,7 +801,6 @@ async def main(message: cl.Message):
             image_parts.append(
                 {"type": "image_url", "image_url": {"url": f"data:{upload['mime']};base64,{b64}"}}
             )
-            image_names.append(upload["name"])
         else:
             user_text += format_untrusted_attachment(upload["name"], upload["text"])
 
