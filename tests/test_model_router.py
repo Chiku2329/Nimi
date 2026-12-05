@@ -317,11 +317,11 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
 
         messages = [str(call.args[0]) for call in log.call_args_list]
         summary = next(line for line in messages if "model stream completed:" in line)
-        self.assertIn("generation=", summary)
+        self.assertIn("post_first_chunk=", summary)
         self.assertIn("output_chars=5", summary)
         self.assertIn("completion_tokens=2", summary)
-        self.assertIn("tokens_per_second=", summary)
-        self.assertIn("chars_per_second=", summary)
+        self.assertIn("provider_tokens_per_second=", summary)
+        self.assertIn("stream_chars_per_second=", summary)
 
     async def test_stream_logs_separate_open_and_first_chunk_wait(self):
         stream = DelayedStream(0.01)
