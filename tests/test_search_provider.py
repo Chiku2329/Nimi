@@ -119,7 +119,7 @@ class SearchProviderTests(unittest.TestCase):
         self.assertFalse(any("private test query" in str(call.args) for call in log.call_args_list))
 
     def test_google_news_rss_follows_same_host_redirect(self):
-        request = httpx.Request("GET", "https://news.google.com/rss/search")
+        request = httpx.Request("GET", "https://news.google.com/rss/search?redirected=1")
         response = httpx.Response(
             200,
             request=request,
@@ -127,16 +127,15 @@ class SearchProviderTests(unittest.TestCase):
                    b'<title>Redirected story</title><link>https://publisher.example/story</link>'
                    b'<description>Current reporting</description></item></channel></rss>',
         )
-        response.url = request.url
         with patch("search_provider.httpx.get", return_value=response) as get:
             rows = search_provider._google_news_rss_search("latest news test")
         self.assertEqual(rows[0]["title"], "Redirected story")
         self.assertTrue(get.call_args.kwargs["follow_redirects"])
 
     def test_google_news_rss_rejects_redirect_outside_news_host(self):
-        request = httpx.Request("GET", "https://news.google.com/rss/search")
-        response = httpx.Response(200, request=request, content=b"<rss/>")
-        response.url = httpx.URL("https://example.org/redirected")
+        request = httpx.Request("GET", "https://news.google.com/rss/search?redirected=1")
+        redirected_request = httpx.Request("GET", "https://example.org/redirected")
+        response = httpx.Response(200, request=redirected_request, content=b"<rss/>")
         with patch("search_provider.httpx.get", return_value=response):
             with self.assertRaisesRegex(ValueError, "outside its expected host"):
                 search_provider._google_news_rss_search("latest news test")
