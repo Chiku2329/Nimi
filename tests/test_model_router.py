@@ -47,7 +47,11 @@ class DelayedStream:
             raise StopAsyncIteration
         await asyncio.sleep(self.delay)
         self.sent = True
-        return SimpleNamespace(choices=[])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(content="ok", refusal=None, tool_calls=[])
+            )]
+        )
 
 
 class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
@@ -200,9 +204,9 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(details), 300)
 
     def test_only_transient_errors_are_retryable(self):
-        for code in (408, 429, 500, 502, 503, 504):
+        for code in (408, 409, 425, 429, 500, 502, 503, 504):
             self.assertTrue(is_retryable_provider_error(ProviderError(code)))
-        for code in (400, 401, 403, 404):
+        for code in (400, 401, 402, 403, 404):
             self.assertFalse(is_retryable_provider_error(ProviderError(code)))
 
     async def test_fallback_gemini_cooldown_skips_unhealthy_flash(self):
@@ -300,6 +304,59 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertEqual(openrouter.chat.completions.create.await_count, 0)
 
+
+    async def test_empty_provider_stream_fails_over_before_emitting_a_chunk(self):
+        valid_stream = ChunkStream([
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content="Recovered", refusal=None, tool_calls=[])
+                )]
+            )
+        ])
+        gemini = self.make_client([ChunkStream([]), valid_stream])
+        router = ModelRouter(gemini)
+        received = []
+        async for chunk, route in router.stream_completion(messages=[]):
+            received.append((chunk.choices[0].delta.content, route))
+        self.assertEqual(received, [("Recovered", "Google Gemini (gemini-flash-latest)")])
+        self.assertEqual(gemini.chat.completions.create.await_count, 2)
+
+    async def test_usage_only_preamble_does_not_count_as_first_response_chunk(self):
+        stream = ChunkStream([
+            SimpleNamespace(choices=[], usage=SimpleNamespace(completion_tokens=2)),
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content="Hello", refusal=None, tool_calls=[])
+                )]
+            ),
+        ])
+        gemini = self.make_client([stream])
+        router = ModelRouter(gemini)
+        chunks = []
+        async for chunk, _route in router.stream_completion(messages=[]):
+            chunks.append(chunk)
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0].choices, [])
+        self.assertEqual(chunks[1].choices[0].delta.content, "Hello")
+
+    async def test_transient_server_error_is_retried_once_on_same_free_route(self):
+        stream = ChunkStream([
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content="Recovered", refusal=None, tool_calls=[])
+                )]
+            )
+        ])
+        gemini = self.make_client([ProviderError(503), stream])
+        router = ModelRouter(gemini)
+        with patch("model_router.asyncio.sleep", new=AsyncMock()):
+            received = []
+            async for chunk, route in router.stream_completion(messages=[]):
+                received.append((chunk.choices[0].delta.content, route))
+        self.assertEqual(received[0][0], "Recovered")
+        self.assertEqual(received[0][1], "Google Gemini (gemini-flash-lite-latest)")
+        self.assertEqual(gemini.chat.completions.create.await_count, 2)
+        self.assertEqual(router.provider_failures.get("gemini-flash-lite-latest", 0), 0)
 
     async def test_stream_logs_generation_duration_and_provider_token_usage(self):
         stream = ChunkStream([
