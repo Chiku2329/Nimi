@@ -66,7 +66,7 @@ The runtime uses a bounded best-effort fan-out for public research:
 
 - General searches query Wikipedia and DDGS; Google News RSS is added only for news/headline-style queries.
 - DDGS uses its automatic engine selection once rather than serially waiting on multiple backend attempts.
-- A search fan-out has a 7.5-second overall budget and at most two concurrent fan-outs per application worker. Each provider also has its own short request timeout.
+- A search fan-out has a 7.5-second overall budget and at most two concurrent fan-outs and eight active provider calls per application worker. Each provider also has its own short request timeout.
 - Provider failures are logged with provider name and HTTP status (when available), never with the search query or private conversation content.
 
 Model routing ignores empty/usage-only stream preambles until actual assistant content or a tool call arrives. An empty stream is treated as a provider failure and may fall through to another configured free route. A quick 5xx opening failure is retried once on the same route; billing responses and rate limits are not blindly retried. Gemini circuit cooldowns back off according to failure type and repeat failures.
