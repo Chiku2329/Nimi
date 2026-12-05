@@ -16,7 +16,7 @@ from chainlit.input_widget import Select, Slider, Switch
 from chainlit.types import ThreadDict
 from openai import AsyncOpenAI
 from model_router import ModelRouter
-from chat_history import history_user_entry, trim_history
+from chat_history import history_user_entry, prompt_size_breakdown, trim_history
 from math_utils import calculate_expression, extract_arithmetic_expression
 from request_routing import select_relevant_tools
 from uploads import UploadRejected, validate_upload_batch
@@ -592,11 +592,16 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
     prompt_chars = sum(
         len(str(item.get("content", ""))) for item in work
     )
+    prompt_sizes = prompt_size_breakdown(work)
     print(
         "request routing:",
         "tools=" + (",".join(sorted(requested_tools)) or "none"),
         "history_messages=" + str(max(0, len(work) - 2)),
         "prompt_chars=" + str(prompt_chars),
+        "system_chars=" + str(prompt_sizes["system_chars"]),
+        "history_chars=" + str(prompt_sizes["history_chars"]),
+        "user_text_chars=" + str(prompt_sizes["user_text_chars"]),
+        "image_payload_chars=" + str(prompt_sizes["image_payload_chars"]),
         flush=True,
     )
     for round_no in range(MAX_TOOL_ROUNDS + 1):
