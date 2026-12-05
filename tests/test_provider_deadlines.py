@@ -93,7 +93,7 @@ class ProviderDeadlineTests(unittest.IsolatedAsyncioTestCase):
             if model == GEMINI_MODELS[0]:
                 if calls[model] == 1:
                     raise ProviderError(503)
-                await asyncio.sleep(0.2)
+                await asyncio.Event().wait()
                 return ChunkStream("This should miss the first route deadline")
             return ChunkStream("Recovered without waiting for the slow retry")
 
