@@ -624,9 +624,12 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
-            if delta.content:
-                text += delta.content
-                await reply.stream_token(delta.content)
+            visible_content = delta.content
+            if not visible_content and getattr(delta, "refusal", None):
+                visible_content = delta.refusal
+            if visible_content:
+                text += visible_content
+                await reply.stream_token(visible_content)
             for tc in delta.tool_calls or []:
                 key = tc.index if tc.index is not None else len(calls)
                 if key >= MAX_TOOL_CALLS_PER_ROUND:
