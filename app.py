@@ -29,7 +29,7 @@ from data_directory import resolve_data_dir
 from chat_titles import make_chat_title
 from untrusted_content import UNTRUSTED_CONTENT_INSTRUCTIONS, format_untrusted_attachment
 from tool_protocol import build_tool_exchange
-from research_sources import normalize_search_results
+from research_sources import append_missing_source_links, normalize_search_results
 from search_provider import search_text
 from search_cache import WebSearchCache
 
@@ -587,6 +587,7 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
         tool for tool in TOOLS
         if supports_tool_replay and tool["function"]["name"] in requested_tools
     ]
+    search_payloads = []
     prompt_chars = sum(
         len(str(item.get("content", ""))) for item in work
     )
@@ -649,6 +650,9 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
         if not calls:
             if not text.strip():
                 raise RuntimeError("Model provider returned neither content nor a tool call.")
+            final_text = append_missing_source_links(text, search_payloads)
+            if final_text != text:
+                await reply.stream_token(final_text[len(text):])
             return
 
         selected_calls = [calls[index] for index in sorted(calls)][:MAX_TOOL_CALLS_PER_ROUND]
@@ -677,6 +681,10 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
             for c, args in parsed_calls:
                 out = await run_tool(c["name"], args, allowed_tools)
                 results.append(str(out)[:6000])
+
+        for (call, _args), result in zip(parsed_calls, results):
+            if call["name"] == "web_search":
+                search_payloads.append(result)
 
         # Gemini's OpenAI-compatible endpoint can reject replayed tool-role
         # messages with HTTP 400, even after accepting the tool call. Carry the
