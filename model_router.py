@@ -42,6 +42,27 @@ def _is_tool_replay_bad_request(error: Exception, params: dict[str, Any]) -> boo
     )
 
 
+def _field_value(value: Any, name: str) -> Any:
+    if isinstance(value, dict):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _completion_tokens_from_chunk(chunk: Any) -> int | None:
+    """Read provider-reported output-token usage when a stream supplies it."""
+    usage = _field_value(chunk, "usage")
+    token_count = _field_value(usage, "completion_tokens")
+    if token_count is None:
+        usage = _field_value(chunk, "usage_metadata")
+        token_count = (
+            _field_value(usage, "candidates_token_count")
+            or _field_value(usage, "candidatesTokenCount")
+        )
+    if isinstance(token_count, int) and not isinstance(token_count, bool) and token_count >= 0:
+        return token_count
+    return None
+
+
 def provider_error_details(error: Exception) -> str:
     """Return bounded provider diagnostics without logging credentials."""
     status = getattr(error, "status_code", None)
@@ -360,9 +381,54 @@ class ModelRouter:
                     flush=True,
                 )
                 emitted = True
+                generation_started_at = time.perf_counter()
+                chunk_count = 0
+                visible_output_chars = 0
+                completion_tokens: int | None = None
+
+                def observe_chunk(chunk: Any) -> None:
+                    nonlocal chunk_count, visible_output_chars, completion_tokens
+                    chunk_count += 1
+                    reported_tokens = _completion_tokens_from_chunk(chunk)
+                    if reported_tokens is not None:
+                        completion_tokens = reported_tokens
+                    choices = getattr(chunk, "choices", None) or []
+                    if choices:
+                        delta = getattr(choices[0], "delta", None)
+                        content = getattr(delta, "content", None)
+                        if isinstance(content, str):
+                            visible_output_chars += len(content)
+
+                observe_chunk(first_chunk)
                 yield first_chunk, target.name
                 async for chunk in iterator:
+                    observe_chunk(chunk)
                     yield chunk, target.name
+
+                generation_elapsed = max(0.0, time.perf_counter() - generation_started_at)
+                total_elapsed = max(0.0, time.perf_counter() - started_at)
+                chars_per_second = (
+                    visible_output_chars / generation_elapsed
+                    if generation_elapsed > 0 else 0.0
+                )
+                if completion_tokens is None:
+                    token_metrics = "completion_tokens=unavailable tokens_per_second=unavailable"
+                else:
+                    tokens_per_second = (
+                        completion_tokens / generation_elapsed
+                        if generation_elapsed > 0 else 0.0
+                    )
+                    token_metrics = (
+                        f"completion_tokens={completion_tokens} "
+                        f"tokens_per_second={tokens_per_second:.2f}"
+                    )
+                print(
+                    f"model stream completed: {target.name} "
+                    f"generation={generation_elapsed:.2f}s total={total_elapsed:.2f}s "
+                    f"chunks={chunk_count} output_chars={visible_output_chars} "
+                    f"chars_per_second={chars_per_second:.2f} {token_metrics}",
+                    flush=True,
+                )
                 return
             except Exception as error:
                 last_error = error
