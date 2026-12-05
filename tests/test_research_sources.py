@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from research_sources import normalize_search_results
+from research_sources import append_missing_source_links, normalize_search_results
 
 
 class ResearchSourceTests(unittest.TestCase):
@@ -52,6 +52,36 @@ class ResearchSourceTests(unittest.TestCase):
     def test_limits_result_count(self):
         rows = [{"title": str(i), "href": f"https://example.com/{i}"} for i in range(20)]
         self.assertEqual(len(json.loads(normalize_search_results(rows))["sources"]), 8)
+
+    def test_appends_clickable_sources_when_model_omits_links(self):
+        payload = normalize_search_results([
+            {"title": "AI research update", "href": "https://example.com/ai",
+             "date": "2026-12-05"},
+            {"title": "Model release", "href": "https://example.org/model"},
+        ])
+        answer = append_missing_source_links("Three developments are worth noting.", [payload])
+        self.assertIn("**Sources**", answer)
+        self.assertIn("[AI research update](https://example.com/ai)", answer)
+        self.assertIn("[Model release](https://example.org/model)", answer)
+        self.assertIn("2026-12-05", answer)
+
+    def test_does_not_duplicate_links_already_in_answer(self):
+        payload = normalize_search_results([
+            {"title": "AI research update", "href": "https://example.com/ai"}
+        ])
+        answer = "[AI research update](https://example.com/ai)"
+        self.assertEqual(append_missing_source_links(answer, [payload]), answer)
+
+    def test_ignores_invalid_and_duplicate_source_payloads(self):
+        payload = json.dumps({"sources": [
+            {"title": "Unsafe", "url": "javascript:alert(1)"},
+            {"title": "First", "url": "https://example.com/one"},
+            {"title": "Duplicate", "url": "https://example.com/one"},
+        ]})
+        answer = append_missing_source_links("Summary.", [payload])
+        self.assertIn("[First](https://example.com/one)", answer)
+        self.assertNotIn("Unsafe", answer)
+        self.assertEqual(answer.count("https://example.com/one"), 1)
 
 
 if __name__ == "__main__":
