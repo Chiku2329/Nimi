@@ -868,11 +868,14 @@ async def main(message: cl.Message):
 
     # Keep attachment contents in this request only. Persist only the user's
     # instruction and file labels so a resumed chat cannot replay huge documents.
-    history.append(history_user_entry(message.content, [item["name"] for item in uploads]))
+    history_user_message = history_user_entry(
+        message.content, [item["name"] for item in uploads]
+    )
+    history.append(history_user_message)
     history.append({"role": "assistant", "content": reply.content})
     history[:] = trim_history(history)
 
     if not cl.user_session.get("titled"):
         cl.user_session.set("titled", True)
         persisted_user_id = await persist_current_thread_owner()
-        await auto_title(user_text, persisted_user_id)
+        await auto_title(history_user_message["content"], persisted_user_id)
