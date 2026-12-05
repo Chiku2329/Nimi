@@ -8,7 +8,7 @@ Nimi's automatic free routes are:
 2. Google Gemini Flash (`gemini-flash-latest`) is the second Gemini route.
 3. OpenRouter's `openrouter/free` route is included only when `OPENROUTER_API_KEY` is configured.
 
-The router may adapt the order of configured automatic routes after it has enough successful latency samples. An explicitly selected model is put first. Flash-Lite and Flash are both Google-hosted models; they are not independent provider services.
+The router may adapt the default Flash-Lite preference after it has enough successful latency samples. Explicitly selecting a non-default model puts that model first. Flash-Lite and Flash are both Google-hosted models; they are not independent provider services.
 
 ## Manual-only routes
 
