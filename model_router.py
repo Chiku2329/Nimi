@@ -175,7 +175,7 @@ class ModelRouter:
         # A short timeout on the primary prevents a degraded Flash endpoint
         # from holding the user request for the full shared-client timeout.
         self.primary_client = (
-            gemini_client.with_options(timeout=10.0)
+            gemini_client.with_options(timeout=8.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
