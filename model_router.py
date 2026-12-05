@@ -184,7 +184,6 @@ class ModelRouter:
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
-        self.primary_cooldown_seconds = 120.0
         self.primary_cooldown_until = 0.0
         self.fallback_cooldown_until = 0.0
         # In-process adaptive stats. Never store prompts, guest IDs, or content.
