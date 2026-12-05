@@ -280,8 +280,8 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
             chat=gemini.chat, timeout=kwargs["timeout"]
         )
         router = ModelRouter(gemini)
-        self.assertEqual(router.targets()[0].client.timeout, 10.0)
-        self.assertEqual(router.targets()[1].client.timeout, 10.0)
+        self.assertEqual(router.targets()[0].client.timeout, 8.0)
+        self.assertEqual(router.targets()[1].client.timeout, 8.0)
         self.assertEqual(router.first_chunk_timeout_seconds[GEMINI_MODELS[0]], 8.0)
         self.assertEqual(router.first_chunk_timeout_seconds[GEMINI_MODELS[1]], 8.0)
 
