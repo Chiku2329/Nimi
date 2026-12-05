@@ -11,13 +11,22 @@ import html
 import ipaddress
 import os
 import re
+import threading
+import time
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-SEARCH_BACKENDS = ("duckduckgo", "brave", "yahoo")
 SEARCH_TIMEOUT_SECONDS = 5
+SEARCH_TOTAL_BUDGET_SECONDS = 7.5
 MAX_SEARCH_RESULTS = 8
+NEWS_QUERY_RE = re.compile(
+    r"\b(news|headlines?|breaking|current affairs|top stories|latest updates|"
+    r"recent developments|what happened)\b",
+    re.IGNORECASE,
+)
+_SEARCH_GATE = threading.BoundedSemaphore(2)
+_PROVIDER_GATE = threading.BoundedSemaphore(8)
 MAX_SEARXNG_ENDPOINTS = 3
 MAX_ENDPOINT_CHARS = 300
 ACADEMIC_QUERY_RE = re.compile(
@@ -264,25 +273,17 @@ def _google_news_rss_search(query):
 
 
 def _ddgs_search(query):
+    """Use DDGS auto mode once; its internal engine selection is bounded by one timeout."""
     from ddgs import DDGS
 
-    failures = []
-    for backend in SEARCH_BACKENDS:
-        try:
-            with DDGS(timeout=SEARCH_TIMEOUT_SECONDS) as search:
-                rows = search.text(
-                    query, max_results=MAX_SEARCH_RESULTS, backend=backend
-                )
-            if rows:
-                return [
-                    {**row, "provider": "DuckDuckGo-compatible"}
-                    for row in rows if isinstance(row, dict)
-                ]
-        except Exception as exc:
-            failures.append(f"{backend}:{type(exc).__name__}")
-    if failures:
-        print("DDGS search backends exhausted:", ", ".join(failures), flush=True)
-    return []
+    with DDGS(timeout=SEARCH_TIMEOUT_SECONDS) as search:
+        rows = search.text(
+            query, max_results=MAX_SEARCH_RESULTS, backend="auto"
+        )
+    return [
+        {**row, "provider": "DuckDuckGo-compatible"}
+        for row in rows or [] if isinstance(row, dict)
+    ]
 
 
 def _result_score(row, query):
@@ -294,6 +295,7 @@ def _result_score(row, query):
         "OpenAlex": 1.5,
         "PubMed": 1.5,
         "arXiv": 1.5,
+        "Google News RSS": 1.4,
         "Wikipedia": 1.0,
     }
     terms = set(re.findall(r"[a-z0-9]{3,}", query.casefold()))
@@ -308,7 +310,17 @@ def _result_score(row, query):
     return provider_weights.get(row.get("provider"), 0.5) + relevance
 
 
-def search_text(query):
+def _run_provider(search):
+    """Cap active provider calls even when a timed-out fan-out has pending threads."""
+    if not _PROVIDER_GATE.acquire(timeout=0.1):
+        raise RuntimeError("research provider concurrency limit reached")
+    try:
+        return search()
+    finally:
+        _PROVIDER_GATE.release()
+
+
+def _search_text_unbounded(query):
     """Search independent providers concurrently and merge their results.
 
     SearXNG URLs and Tavily are opt-in deployment settings. Wikipedia is a
@@ -330,7 +342,8 @@ def search_text(query):
         providers.append(("tavily", lambda: _tavily_search(query)))
 
     providers.append(("wikipedia", lambda: _wikipedia_search(query)))
-    providers.append(("google_news_rss", lambda: _google_news_rss_search(query)))
+    if NEWS_QUERY_RE.search(query):
+        providers.append(("google_news_rss", lambda: _google_news_rss_search(query)))
     if ACADEMIC_QUERY_RE.search(query):
         providers.extend([
             ("openalex", lambda: _openalex_search(query)),
@@ -342,13 +355,26 @@ def search_text(query):
     merged = []
     seen = set()
     failures = []
-    # All independent providers run concurrently; slow or broken providers
-    # cannot block the other providers beyond the shared bounded wait.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(providers))) as pool:
-        futures = [(name, pool.submit(search)) for name, search in providers]
-        for name, future in futures:
+    started_at = time.monotonic()
+    pool = concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(6, len(providers))
+    )
+    futures = {
+        pool.submit(_run_provider, search): name
+        for name, search in providers
+    }
+    try:
+        completed, pending = concurrent.futures.wait(
+            futures,
+            timeout=SEARCH_TOTAL_BUDGET_SECONDS,
+            return_when=concurrent.futures.ALL_COMPLETED,
+        )
+        # Preserve provider registration order for deterministic tie handling.
+        for future, name in futures.items():
+            if future not in completed:
+                continue
             try:
-                rows = future.result(timeout=SEARCH_TIMEOUT_SECONDS + 2)
+                rows = future.result()
                 for row in rows or []:
                     if not isinstance(row, dict):
                         continue
@@ -360,12 +386,42 @@ def search_text(query):
                         continue
                     seen.add(canonical)
                     merged.append(row)
+            except httpx.HTTPStatusError as exc:
+                failures.append(f"{name}:http_{exc.response.status_code}")
+            except httpx.TimeoutException:
+                failures.append(f"{name}:timeout")
             except Exception as exc:
                 failures.append(f"{name}:{type(exc).__name__}")
+        for future in pending:
+            name = futures[future]
+            future.cancel()
+            failures.append(f"{name}:deadline")
+    finally:
+        # Running providers have their own short HTTP timeout. Do not wait for a
+        # slow DDGS/backend thread after the overall research budget expires.
+        pool.shutdown(wait=False, cancel_futures=True)
 
+    elapsed = time.monotonic() - started_at
     if failures:
         print("research providers unavailable:", ", ".join(failures), flush=True)
     if not merged and not failures:
         print("research providers returned no results", flush=True)
+    print(
+        f"research search completed: results={len(merged)} "
+        f"providers={len(providers)} elapsed={elapsed:.2f}s",
+        flush=True,
+    )
     merged.sort(key=lambda row: _result_score(row, query), reverse=True)
     return merged[:MAX_SEARCH_RESULTS]
+
+
+
+def search_text(query):
+    """Bound concurrent fan-outs so public traffic cannot create unbounded worker pools."""
+    if not _SEARCH_GATE.acquire(timeout=0.1):
+        print("research search skipped: concurrency limit reached", flush=True)
+        return []
+    try:
+        return _search_text_unbounded(query)
+    finally:
+        _SEARCH_GATE.release()

@@ -23,6 +23,10 @@ OPENROUTER_FREE_MODEL = "openrouter/free"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
+class EmptyProviderResponseError(RuntimeError):
+    """A provider closed its stream without content or a tool call."""
+
+
 @dataclass(frozen=True)
 class ModelTarget:
     name: str
@@ -46,6 +50,31 @@ def _field_value(value: Any, name: str) -> Any:
     if isinstance(value, dict):
         return value.get(name)
     return getattr(value, name, None)
+
+
+def _chunk_has_payload(chunk: Any) -> bool:
+    """Ignore provider role/usage preambles until actual content or a tool call arrives."""
+    choices = _field_value(chunk, "choices") or []
+    for choice in choices:
+        delta = _field_value(choice, "delta")
+        if not delta:
+            continue
+        content = _field_value(delta, "content")
+        if isinstance(content, str) and content:
+            return True
+        refusal = _field_value(delta, "refusal")
+        if isinstance(refusal, str) and refusal:
+            return True
+        for tool_call in _field_value(delta, "tool_calls") or []:
+            function = _field_value(tool_call, "function")
+            if _field_value(function, "name") or _field_value(function, "arguments"):
+                return True
+    return False
+
+
+def _should_retry_same_provider(error: Exception) -> bool:
+    """Retry quick server-side failures once; never retry billing or rate-limit responses."""
+    return getattr(error, "status_code", None) in {500, 502, 503, 504}
 
 
 def _completion_tokens_from_chunk(chunk: Any) -> int | None:
@@ -115,8 +144,11 @@ def provider_error_details(error: Exception) -> str:
 def is_retryable_provider_error(error: Exception) -> bool:
     """Only fail over for temporary capacity, network, or server errors."""
     status = getattr(error, "status_code", None)
+    if isinstance(error, EmptyProviderResponseError):
+        return True
     if status is not None:
-        return status in {402, 408, 409, 425, 429, 500, 502, 503, 504}
+        # 402 is a billing/configuration response, not a transient outage.
+        return status in {408, 409, 425, 429, 500, 502, 503, 504}
     return (
         isinstance(error, (asyncio.TimeoutError, TimeoutError, httpx.TransportError))
         or error.__class__.__name__ in {
@@ -143,16 +175,15 @@ class ModelRouter:
         # A short timeout on the primary prevents a degraded Flash endpoint
         # from holding the user request for the full shared-client timeout.
         self.primary_client = (
-            gemini_client.with_options(timeout=10.0)
+            gemini_client.with_options(timeout=8.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
         self.fallback_gemini_client = (
-            gemini_client.with_options(timeout=10.0)
+            gemini_client.with_options(timeout=8.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
-        self.primary_cooldown_seconds = 120.0
         self.primary_cooldown_until = 0.0
         self.fallback_cooldown_until = 0.0
         # In-process adaptive stats. Never store prompts, guest IDs, or content.
@@ -291,14 +322,25 @@ class ModelRouter:
             8, self.provider_failures.get(target.model, 0) + 1
         )
         if target.model in GEMINI_MODELS and is_retryable_provider_error(error):
-            cooldown_until = time.monotonic() + self.primary_cooldown_seconds
-            if target.model == GEMINI_MODELS[0]:
-                self.primary_cooldown_until = cooldown_until
+            status = getattr(error, "status_code", None)
+            if status == 429:
+                base_cooldown = 60.0
+            elif status in {500, 502, 503, 504}:
+                base_cooldown = 30.0
             else:
-                self.fallback_cooldown_until = cooldown_until
+                base_cooldown = 15.0
+            consecutive_failures = self.provider_failures[target.model]
+            cooldown_seconds = min(
+                base_cooldown * (2 ** min(consecutive_failures - 1, 2)),
+                120.0,
+            )
+            if target.model == GEMINI_MODELS[0]:
+                self.primary_cooldown_until = time.monotonic() + cooldown_seconds
+            else:
+                self.fallback_cooldown_until = time.monotonic() + cooldown_seconds
             print(
                 f"model circuit open: {target.name} for "
-                f"{self.primary_cooldown_seconds:.0f}s after {type(error).__name__}",
+                f"{cooldown_seconds:.0f}s after {type(error).__name__}",
                 flush=True,
             )
 
@@ -337,9 +379,22 @@ class ModelRouter:
             emitted = False
             started_at = time.perf_counter()
             try:
-                stream = await target.client.chat.completions.create(
-                    **params, model=target.model
-                )
+                try:
+                    stream = await target.client.chat.completions.create(
+                        **params, model=target.model
+                    )
+                except Exception as opening_error:
+                    if not _should_retry_same_provider(opening_error):
+                        raise
+                    print(
+                        f"model provider retry: {target.name} attempt=2 "
+                        f"after {type(opening_error).__name__}; waiting 0.20s",
+                        flush=True,
+                    )
+                    await asyncio.sleep(0.20)
+                    stream = await target.client.chat.completions.create(
+                        **params, model=target.model
+                    )
                 stream_opened_elapsed = time.perf_counter() - started_at
                 print(
                     f"model stream opened: {target.name} after "
@@ -348,13 +403,28 @@ class ModelRouter:
                 )
                 iterator = stream.__aiter__()
                 first_chunk_started_at = time.perf_counter()
+                first_chunk_deadline = (
+                    first_chunk_started_at
+                    + self.first_chunk_timeout_seconds.get(target.model, 12.0)
+                )
+                preamble_chunks = []
                 try:
-                    first_chunk = await asyncio.wait_for(
-                        iterator.__anext__(),
-                        timeout=self.first_chunk_timeout_seconds.get(target.model, 12.0),
-                    )
-                except StopAsyncIteration:
-                    return
+                    while True:
+                        remaining = first_chunk_deadline - time.perf_counter()
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError
+                        try:
+                            candidate = await asyncio.wait_for(
+                                iterator.__anext__(), timeout=remaining
+                            )
+                        except StopAsyncIteration:
+                            raise EmptyProviderResponseError(
+                                "Provider stream ended before content or a tool call."
+                            ) from None
+                        if _chunk_has_payload(candidate):
+                            first_chunk = candidate
+                            break
+                        preamble_chunks.append(candidate)
                 except asyncio.TimeoutError:
                     close_stream = (
                         getattr(stream, "close", None)
@@ -398,6 +468,9 @@ class ModelRouter:
                         if isinstance(content, str):
                             visible_output_chars += len(content)
 
+                for preamble_chunk in preamble_chunks:
+                    observe_chunk(preamble_chunk)
+                    yield preamble_chunk, target.name
                 observe_chunk(first_chunk)
                 yield first_chunk, target.name
                 provider_chunk_wait_seconds = 0.0
