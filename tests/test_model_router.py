@@ -20,16 +20,18 @@ class ProviderError(Exception):
 
 class ChunkStream:
     def __init__(self, chunks):
-        self.chunks = iter(chunks)
+        self.chunks = list(chunks)
+        self.index = 0
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        try:
-            return next(self.chunks)
-        except StopIteration:
+        if self.index >= len(self.chunks):
             raise StopAsyncIteration
+        chunk = self.chunks[self.index]
+        self.index += 1
+        return chunk
 
 
 class DelayedStream:
