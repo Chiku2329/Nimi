@@ -619,6 +619,7 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
 
         text = ""
         calls = {}
+        route = None
         async for chunk, route in model_router.stream_completion(**kwargs):
             if not chunk.choices:
                 continue
@@ -639,8 +640,12 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
                     if tc.function.arguments:
                         call["args"] += tc.function.arguments
 
+        if route is None:
+            raise RuntimeError("Model provider returned no usable stream.")
         print("model route used:", route, flush=True)
         if not calls:
+            if not text.strip():
+                raise RuntimeError("Model provider returned neither content nor a tool call.")
             return
 
         selected_calls = [calls[index] for index in sorted(calls)][:MAX_TOOL_CALLS_PER_ROUND]
@@ -794,7 +799,9 @@ async def main(message: cl.Message):
     user_text = message.content
     image_parts = []
     try:
-        uploads = validate_upload_batch(message.elements or [])
+        uploads = await asyncio.to_thread(
+            validate_upload_batch, message.elements or []
+        )
     except UploadRejected as e:
         await cl.Message(content=str(e) + " Please remove the file and try again.").send()
         return
