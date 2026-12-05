@@ -175,12 +175,12 @@ class ModelRouter:
         # A short timeout on the primary prevents a degraded Flash endpoint
         # from holding the user request for the full shared-client timeout.
         self.primary_client = (
-            gemini_client.with_options(timeout=8.0)
+            gemini_client.with_options(timeout=6.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
         self.fallback_gemini_client = (
-            gemini_client.with_options(timeout=8.0)
+            gemini_client.with_options(timeout=6.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
@@ -191,10 +191,20 @@ class ModelRouter:
         self.provider_successes: dict[str, int] = {}
         self.provider_failures: dict[str, int] = {}
         self.latency_ema_alpha = 0.35
-        self.first_chunk_timeout_seconds = {
-            "gemini-flash-lite-latest": 8.0,
-            "gemini-flash-latest": 8.0,
+        # A provider's total time-to-first-usable-chunk budget includes
+        # connection/open time, one permitted 5xx retry, and stream preambles.
+        # This prevents an 8s HTTP timeout from being paid twice on one route.
+        self.provider_attempt_timeout_seconds = {
+            "gemini-flash-lite-latest": 6.0,
+            "gemini-flash-latest": 6.0,
             ZAI_DEFAULT_MODEL: 6.0,
+            OLLAMA_DEFAULT_MODEL: 12.0,
+            OPENROUTER_FREE_MODEL: 5.0,
+        }
+        self.first_chunk_timeout_seconds = {
+            "gemini-flash-lite-latest": 5.5,
+            "gemini-flash-latest": 5.5,
+            ZAI_DEFAULT_MODEL: 5.5,
             OLLAMA_DEFAULT_MODEL: 12.0,
             OPENROUTER_FREE_MODEL: 4.0,
         }
@@ -379,21 +389,43 @@ class ModelRouter:
             emitted = False
             started_at = time.perf_counter()
             try:
+                # One deadline governs the entire attempt through the first
+                # usable content/tool-call chunk. HTTP client timeouts alone
+                # are per request, so a retry could otherwise double the wait.
+                attempt_deadline = started_at + self.provider_attempt_timeout_seconds.get(
+                    target.model, 8.0
+                )
                 try:
-                    stream = await target.client.chat.completions.create(
-                        **params, model=target.model
+                    remaining = attempt_deadline - time.perf_counter()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError
+                    stream = await asyncio.wait_for(
+                        target.client.chat.completions.create(
+                            **params, model=target.model
+                        ),
+                        timeout=remaining,
                     )
                 except Exception as opening_error:
                     if not _should_retry_same_provider(opening_error):
                         raise
+                    remaining = attempt_deadline - time.perf_counter()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError from opening_error
                     print(
                         f"model provider retry: {target.name} attempt=2 "
-                        f"after {type(opening_error).__name__}; waiting 0.20s",
+                        f"after {type(opening_error).__name__}; "
+                        f"remaining_budget={remaining:.2f}s",
                         flush=True,
                     )
-                    await asyncio.sleep(0.20)
-                    stream = await target.client.chat.completions.create(
-                        **params, model=target.model
+                    await asyncio.sleep(min(0.20, remaining))
+                    remaining = attempt_deadline - time.perf_counter()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError from opening_error
+                    stream = await asyncio.wait_for(
+                        target.client.chat.completions.create(
+                            **params, model=target.model
+                        ),
+                        timeout=remaining,
                     )
                 stream_opened_elapsed = time.perf_counter() - started_at
                 print(
@@ -403,9 +435,10 @@ class ModelRouter:
                 )
                 iterator = stream.__aiter__()
                 first_chunk_started_at = time.perf_counter()
-                first_chunk_deadline = (
+                first_chunk_deadline = min(
+                    attempt_deadline,
                     first_chunk_started_at
-                    + self.first_chunk_timeout_seconds.get(target.model, 12.0)
+                    + self.first_chunk_timeout_seconds.get(target.model, 12.0),
                 )
                 preamble_chunks = []
                 try:
