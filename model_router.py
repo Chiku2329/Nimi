@@ -400,10 +400,6 @@ class ModelRouter:
 
                 observe_chunk(first_chunk)
                 yield first_chunk, target.name
-                async for chunk in iterator:
-                    observe_chunk(chunk)
-                    yield chunk, target.name
-
                 provider_chunk_wait_seconds = 0.0
                 while True:
                     next_chunk_started_at = time.perf_counter()
