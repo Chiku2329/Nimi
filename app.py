@@ -16,6 +16,7 @@ from chainlit.input_widget import Select, Slider, Switch
 from chainlit.types import ThreadDict
 from openai import AsyncOpenAI
 from model_router import ModelRouter
+from chat_history import history_user_entry, prompt_size_breakdown, trim_history
 from math_utils import calculate_expression, extract_arithmetic_expression
 from request_routing import select_relevant_tools
 from uploads import UploadRejected, validate_upload_batch
@@ -52,8 +53,6 @@ if os.environ.get("OPENROUTER_API_KEY", "").strip():
     MODEL_OPTION_TO_ID["OpenRouter Free"] = "openrouter/free"
 MODELS = list(MODEL_OPTION_TO_ID.values())
 MAX_FILE_CHARS = 30000
-MAX_HISTORY = 8
-MAX_HISTORY_CHARS = 12000
 MAX_TOOL_ROUNDS = 3
 MAX_TOOL_CALLS_PER_ROUND = 3
 MAX_OUTPUT_TOKENS = 1536
@@ -499,21 +498,6 @@ async def build_system_prompt():
     return "\n\n".join(p for p in parts if p)
 
 
-def trim_history(history, max_messages=MAX_HISTORY, max_chars=MAX_HISTORY_CHARS):
-    """Keep recent conversational context within message and character budgets."""
-    recent = list(history[-max_messages:])
-    if recent and recent[0].get("role") == "assistant":
-        recent.pop(0)
-    while len(recent) > 2 and sum(
-        len(str(item.get("content", ""))) for item in recent
-    ) > max_chars:
-        recent.pop(0)
-        # Keep history aligned to user/assistant turn boundaries.
-        if recent and recent[0].get("role") == "assistant":
-            recent.pop(0)
-    return recent
-
-
 def normalize_settings(settings):
     """Treat browser-provided chat settings as untrusted input."""
     settings = settings if isinstance(settings, dict) else {}
@@ -606,11 +590,16 @@ async def generate(work, settings, reply, allowed_tools, user_intent=None):
     prompt_chars = sum(
         len(str(item.get("content", ""))) for item in work
     )
+    prompt_sizes = prompt_size_breakdown(work)
     print(
         "request routing:",
         "tools=" + (",".join(sorted(requested_tools)) or "none"),
         "history_messages=" + str(max(0, len(work) - 2)),
         "prompt_chars=" + str(prompt_chars),
+        "system_chars=" + str(prompt_sizes["system_chars"]),
+        "history_chars=" + str(prompt_sizes["history_chars"]),
+        "user_text_chars=" + str(prompt_sizes["user_text_chars"]),
+        "image_payload_chars=" + str(prompt_sizes["image_payload_chars"]),
         flush=True,
     )
     for round_no in range(MAX_TOOL_ROUNDS + 1):
@@ -803,7 +792,7 @@ async def main(message: cl.Message):
     allowed_tools = get_allowed_tools(selected_profile, settings["tools"])
 
     user_text = message.content
-    image_parts, image_names = [], []
+    image_parts = []
     try:
         uploads = validate_upload_batch(message.elements or [])
     except UploadRejected as e:
@@ -815,7 +804,6 @@ async def main(message: cl.Message):
             image_parts.append(
                 {"type": "image_url", "image_url": {"url": f"data:{upload['mime']};base64,{b64}"}}
             )
-            image_names.append(upload["name"])
         else:
             user_text += format_untrusted_attachment(upload["name"], upload["text"])
 
@@ -878,14 +866,16 @@ async def main(message: cl.Message):
         ).send()
     cl.user_session.set("generated_files", [])
 
-    stored = user_text
-    if image_names:
-        stored += f"\n[Attached image(s): {', '.join(image_names)}]"
-    history.append({"role": "user", "content": stored})
+    # Keep attachment contents in this request only. Persist only the user's
+    # instruction and file labels so a resumed chat cannot replay huge documents.
+    history_user_message = history_user_entry(
+        message.content, [item["name"] for item in uploads]
+    )
+    history.append(history_user_message)
     history.append({"role": "assistant", "content": reply.content})
     history[:] = trim_history(history)
 
     if not cl.user_session.get("titled"):
         cl.user_session.set("titled", True)
         persisted_user_id = await persist_current_thread_owner()
-        await auto_title(user_text, persisted_user_id)
+        await auto_title(history_user_message["content"], persisted_user_id)
