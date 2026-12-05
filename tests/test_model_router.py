@@ -177,6 +177,15 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("paid-model-name", model_ids)
 
+    async def test_payment_required_does_not_trigger_provider_fallback(self):
+        gemini = self.make_client([ProviderError(402)])
+        openrouter = self.make_client([object()])
+        router = ModelRouter(gemini, openrouter_client=openrouter)
+        with self.assertRaises(ProviderError):
+            await router.create_completion(messages=[])
+        self.assertEqual(gemini.chat.completions.create.await_count, 1)
+        self.assertEqual(openrouter.chat.completions.create.await_count, 0)
+
     def test_provider_error_details_include_status_and_safe_message(self):
         from model_router import provider_error_details
 
