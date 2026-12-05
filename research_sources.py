@@ -88,3 +88,48 @@ def normalize_search_results(results):
             longest["snippet"] = longest["snippet"][:max(0, len(longest["snippet"]) - excess)]
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return encoded
+
+
+
+def append_missing_source_links(response, search_payloads, limit=5):
+    """Append verified search-result links when the model omits them."""
+    response = response if isinstance(response, str) else ""
+    existing = response
+    seen = set()
+    links = []
+
+    for payload in search_payloads or ():
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(payload, dict):
+            continue
+        sources = payload.get("sources")
+        if not isinstance(sources, list):
+            continue
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            url = _safe_url(source.get("url"))
+            if not url or url in seen or url in existing:
+                continue
+            seen.add(url)
+            title = _clean_text(source.get("title"), MAX_TITLE_CHARS) or "Source"
+            # Keep untrusted titles from breaking the Markdown link structure.
+            title = title.replace("[", "(").replace("]", ")").replace("(", " ").replace(")", " ")
+            title = " ".join(title.split())[:MAX_TITLE_CHARS] or "Source"
+            published = _clean_text(source.get("published"), MAX_DATE_CHARS)
+            suffix = f" — {published}" if published else ""
+            links.append(f"- [{title}]({url}){suffix}")
+            if len(links) >= max(1, min(int(limit), 8)):
+                break
+        if len(links) >= max(1, min(int(limit), 8)):
+            break
+
+    if not links:
+        return response
+    heading = "**Sources**"
+    addition = heading + "\n" + "\n".join(links)
+    return response.rstrip() + "\n\n" + addition if response.strip() else addition
