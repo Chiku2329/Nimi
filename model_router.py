@@ -180,7 +180,7 @@ class ModelRouter:
             else gemini_client
         )
         self.fallback_gemini_client = (
-            gemini_client.with_options(timeout=10.0)
+            gemini_client.with_options(timeout=8.0)
             if callable(getattr(gemini_client, "with_options", None))
             else gemini_client
         )
