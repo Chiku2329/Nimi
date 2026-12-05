@@ -18,6 +18,20 @@ class ProviderError(Exception):
         self.status_code = status_code
 
 
+class ChunkStream:
+    def __init__(self, chunks):
+        self.chunks = iter(chunks)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self.chunks)
+        except StopIteration:
+            raise StopAsyncIteration
+
+
 class DelayedStream:
     def __init__(self, delay):
         self.delay = delay
@@ -284,6 +298,28 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertEqual(openrouter.chat.completions.create.await_count, 0)
 
+
+    async def test_stream_logs_generation_duration_and_provider_token_usage(self):
+        stream = ChunkStream([
+            SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="Hello"))]
+            ),
+            SimpleNamespace(choices=[], usage=SimpleNamespace(completion_tokens=2)),
+        ])
+        gemini = self.make_client([stream])
+        router = ModelRouter(gemini)
+
+        with patch("builtins.print") as log:
+            async for _chunk, _route in router.stream_completion(messages=[]):
+                pass
+
+        messages = [str(call.args[0]) for call in log.call_args_list]
+        summary = next(line for line in messages if "model stream completed:" in line)
+        self.assertIn("generation=", summary)
+        self.assertIn("output_chars=5", summary)
+        self.assertIn("completion_tokens=2", summary)
+        self.assertIn("tokens_per_second=", summary)
+        self.assertIn("chars_per_second=", summary)
 
     async def test_stream_logs_separate_open_and_first_chunk_wait(self):
         stream = DelayedStream(0.01)
