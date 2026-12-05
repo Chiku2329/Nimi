@@ -69,9 +69,37 @@ class SearchProviderTests(unittest.TestCase):
             ]),
             patch.object(search_provider, "_ddgs_search", side_effect=RuntimeError("offline")),
         ):
-            results = search_provider.search_text("public test query")
+            results = search_provider.search_text("latest news public test query")
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["provider"], "Google News RSS")
+
+    def test_google_news_provider_is_not_called_for_general_queries(self):
+        with (
+            patch.object(search_provider, "_wikipedia_search", return_value=[]),
+            patch.object(search_provider, "_google_news_rss_search") as news,
+            patch.object(search_provider, "_ddgs_search", return_value=[]),
+        ):
+            search_provider.search_text("explain how photosynthesis works")
+        news.assert_not_called()
+
+    def test_ddgs_uses_single_auto_backend_request(self):
+        class FakeDDGS:
+            def __init__(self, timeout):
+                self.timeout = timeout
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def text(self, query, max_results, backend):
+                self.call = (query, max_results, backend)
+                return [{"title": "Result", "href": "https://example.org"}]
+
+        with patch("ddgs.DDGS", FakeDDGS):
+            rows = search_provider._ddgs_search("test query")
+        self.assertEqual(rows[0]["provider"], "DuckDuckGo-compatible")
 
     def test_invalid_query_is_rejected_without_network(self):
         self.assertEqual(search_provider.search_text(""), [])
