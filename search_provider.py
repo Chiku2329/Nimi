@@ -11,6 +11,7 @@ import html
 import ipaddress
 import os
 import re
+import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -24,6 +25,7 @@ NEWS_QUERY_RE = re.compile(
     r"recent developments|what happened)\b",
     re.IGNORECASE,
 )
+_SEARCH_GATE = threading.BoundedSemaphore(2)
 MAX_SEARXNG_ENDPOINTS = 3
 MAX_ENDPOINT_CHARS = 300
 ACADEMIC_QUERY_RE = re.compile(
@@ -307,7 +309,7 @@ def _result_score(row, query):
     return provider_weights.get(row.get("provider"), 0.5) + relevance
 
 
-def search_text(query):
+def _search_text_unbounded(query):
     """Search independent providers concurrently and merge their results.
 
     SearXNG URLs and Tavily are opt-in deployment settings. Wikipedia is a
@@ -397,3 +399,14 @@ def search_text(query):
     )
     merged.sort(key=lambda row: _result_score(row, query), reverse=True)
     return merged[:MAX_SEARCH_RESULTS]
+
+
+def search_text(query):
+    """Bound concurrent fan-outs so public traffic cannot create unbounded worker pools."""
+    if not _SEARCH_GATE.acquire(timeout=0.1):
+        print("research search skipped: concurrency limit reached", flush=True)
+        return []
+    try:
+        return _search_text_unbounded(query)
+    finally:
+        _SEARCH_GATE.release()
