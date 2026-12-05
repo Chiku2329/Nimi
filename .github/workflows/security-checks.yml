@@ -32,12 +32,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pip-audit bandit
+          python -m pip install pip-audit bandit pytest==9.0.2
       - name: Run automated tests
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest -q tests
       - name: Check custom browser JavaScript syntax
         run: node --check public/pwa.js
       - name: Audit installed Python dependencies
-        run: pip-audit
+        run: pip-audit -r requirements.txt
       - name: Scan application code for common security issues
         run: bandit -q -r . -x ./tests,./.git

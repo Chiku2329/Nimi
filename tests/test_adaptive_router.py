@@ -50,7 +50,7 @@ def test_manual_model_selection_remains_first():
         router._record_provider_success(targets[OPENROUTER_FREE_MODEL], 0.3)
         router._record_provider_success(targets[GEMINI_MODELS[0]], 2.0)
 
-    assert router.targets(GEMINI_MODELS[0])[0].model == GEMINI_MODELS[0]
+    assert router.targets(GEMINI_MODELS[1])[0].model == GEMINI_MODELS[1]
 
 
 def test_zai_and_ollama_are_not_automatic_fallbacks():

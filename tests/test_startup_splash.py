@@ -1,18 +1,18 @@
 from pathlib import Path
 
 
-def test_startup_splash_has_short_fail_open_timeout():
+def test_pwa_does_not_add_a_second_full_screen_startup_overlay():
     script = (Path(__file__).resolve().parents[1] / "public" / "pwa.js").read_text(
         encoding="utf-8"
     )
-    assert "window.setTimeout(finish, 900)" in script
-    assert "window.setTimeout(finish, 8000)" not in script
+    assert "No custom full-screen startup overlay" in script
+    assert "nimi-splash" not in script
+    assert "window.setTimeout(finish, 900)" not in script
 
 
-def test_startup_splash_tracks_visible_app_shell():
+def test_guest_auth_recovery_timeout_is_scoped_to_login_callback():
     script = (Path(__file__).resolve().parents[1] / "public" / "pwa.js").read_text(
         encoding="utf-8"
     )
-    assert 'root.querySelector("main")' in script
-    assert "window.ResizeObserver" in script
-    assert "window.requestAnimationFrame(check)" in script
+    assert 'window.location.pathname !== "/login/callback"' in script
+    assert 'window.location.replace("/guest-auth")' in script

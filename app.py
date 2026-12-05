@@ -67,6 +67,16 @@ model_router = ModelRouter(
     ollama_api_key=os.environ.get("OLLAMA_API_KEY"),
     ollama_model=os.environ.get("OLLAMA_MODEL", "deepseek-v4.1-flash"),
 )
+# Log route names only, never credentials. This makes missing independent
+# fallback configuration visible in deployment logs before the first failure.
+automatic_model_routes = [target.name for target in model_router.targets()]
+print("automatic free model routes:", " -> ".join(automatic_model_routes), flush=True)
+if model_router.openrouter_client is None:
+    print(
+        "model routing note: no independent automatic fallback is configured; "
+        "set OPENROUTER_API_KEY to enable the openrouter/free route",
+        flush=True,
+    )
 DATA_DIR = resolve_data_dir()
 os.environ.setdefault("NIMI_STORAGE_DIR", os.path.join(DATA_DIR, "elements"))
 print("Data folder:", DATA_DIR, flush=True)
