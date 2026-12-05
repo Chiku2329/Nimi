@@ -16,6 +16,7 @@ from chainlit.input_widget import Select, Slider, Switch
 from chainlit.types import ThreadDict
 from openai import AsyncOpenAI
 from model_router import ModelRouter
+from chat_history import history_user_entry, trim_history
 from math_utils import calculate_expression, extract_arithmetic_expression
 from request_routing import select_relevant_tools
 from uploads import UploadRejected, validate_upload_batch
@@ -499,21 +500,6 @@ async def build_system_prompt():
     return "\n\n".join(p for p in parts if p)
 
 
-def trim_history(history, max_messages=MAX_HISTORY, max_chars=MAX_HISTORY_CHARS):
-    """Keep recent conversational context within message and character budgets."""
-    recent = list(history[-max_messages:])
-    if recent and recent[0].get("role") == "assistant":
-        recent.pop(0)
-    while len(recent) > 2 and sum(
-        len(str(item.get("content", ""))) for item in recent
-    ) > max_chars:
-        recent.pop(0)
-        # Keep history aligned to user/assistant turn boundaries.
-        if recent and recent[0].get("role") == "assistant":
-            recent.pop(0)
-    return recent
-
-
 def normalize_settings(settings):
     """Treat browser-provided chat settings as untrusted input."""
     settings = settings if isinstance(settings, dict) else {}
@@ -878,10 +864,9 @@ async def main(message: cl.Message):
         ).send()
     cl.user_session.set("generated_files", [])
 
-    stored = user_text
-    if image_names:
-        stored += f"\n[Attached image(s): {', '.join(image_names)}]"
-    history.append({"role": "user", "content": stored})
+    # Keep attachment contents in this request only. Persist only the user's
+    # instruction and file labels so a resumed chat cannot replay huge documents.
+    history.append(history_user_entry(message.content, [item["name"] for item in uploads]))
     history.append({"role": "assistant", "content": reply.content})
     history[:] = trim_history(history)
 
