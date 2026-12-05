@@ -285,5 +285,27 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(openrouter.chat.completions.create.await_count, 0)
 
 
+    async def test_stream_logs_separate_open_and_first_chunk_wait(self):
+        stream = DelayedStream(0.01)
+        gemini = self.make_client([stream])
+
+        async def delayed_create(**kwargs):
+            await asyncio.sleep(0.01)
+            return stream
+
+        gemini.chat.completions.create = AsyncMock(side_effect=delayed_create)
+        router = ModelRouter(gemini)
+        with patch("builtins.print") as log:
+            async for _chunk, _route in router.stream_completion(messages=[]):
+                pass
+
+        messages = [str(call.args[0]) for call in log.call_args_list]
+        self.assertTrue(any("model stream opened:" in line for line in messages))
+        self.assertTrue(any(
+            "stream_open=" in line and "first_chunk_wait=" in line
+            for line in messages
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
