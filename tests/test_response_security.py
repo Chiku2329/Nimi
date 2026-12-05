@@ -1,6 +1,6 @@
 import unittest
 
-from response_security import build_security_headers
+from response_security import build_security_headers, private_attachment_policy
 
 
 class ResponseSecurityHeaderTests(unittest.TestCase):
@@ -22,6 +22,28 @@ class ResponseSecurityHeaderTests(unittest.TestCase):
             headers["Strict-Transport-Security"],
             "max-age=31536000; includeSubDomains",
         )
+
+    def test_only_raster_images_and_pdf_can_be_inline(self):
+        for name, expected in (
+            ("image.png", "image/png"),
+            ("photo.jpg", "image/jpeg"),
+            ("photo.jpeg", "image/jpeg"),
+            ("photo.webp", "image/webp"),
+            ("document.pdf", "application/pdf"),
+        ):
+            with self.subTest(name=name):
+                media_type, disposition, headers = private_attachment_policy(name)
+                self.assertEqual(media_type, expected)
+                self.assertEqual(disposition, "inline")
+                self.assertEqual(headers["Content-Security-Policy"], "sandbox; default-src 'none'")
+
+    def test_active_and_unknown_formats_are_downloaded_as_opaque_bytes(self):
+        for name in ("page.html", "image.svg", "notes.txt", "data.json", "script.js", "unknown.bin"):
+            with self.subTest(name=name):
+                media_type, disposition, headers = private_attachment_policy(name)
+                self.assertEqual(media_type, "application/octet-stream")
+                self.assertEqual(disposition, "attachment")
+                self.assertEqual(headers["Content-Security-Policy"], "sandbox; default-src 'none'")
 
 
 if __name__ == "__main__":
