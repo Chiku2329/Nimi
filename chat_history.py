@@ -39,10 +39,10 @@ def trim_history(
     return recent
 
 
-def history_user_entry(user_text: str, attachment_names=[]) -> dict[str, str]:
+def history_user_entry(user_text: str, attachment_names=None) -> dict[str, str]:
     """Keep the user's request and attachment labels, never extracted file text."""
     content = user_text if isinstance(user_text, str) else ""
-    names = [str(name)[:200] for name in attachment_names if str(name).strip()]
+    names = [str(name)[:200] for name in (attachment_names or []) if str(name).strip()]
     if names:
         content += "\n[Attached files: " + ", ".join(names) + "]"
     return {"role": "user", "content": content}
