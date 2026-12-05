@@ -38,6 +38,6 @@ jobs:
       - name: Check custom browser JavaScript syntax
         run: node --check public/pwa.js
       - name: Audit installed Python dependencies
-        run: pip-audit
+        run: pip-audit -r requirements.txt
       - name: Scan application code for common security issues
         run: bandit -q -r . -x ./tests,./.git
