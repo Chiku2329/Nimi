@@ -11,8 +11,8 @@ from chainlit.utils import mount_chainlit
 
 from chainlit_hardening import apply_chainlit_session_guard
 from chainlit_compat import apply_chat_profile_config_compat
-from response_security import build_security_headers
-from file_storage import attachment_media_type, get_storage_client
+from response_security import build_security_headers, private_attachment_policy
+from file_storage import get_storage_client
 from health import check_database_ready
 from static_asset_cache import cache_control_for_asset
 from security import allow_guest_bootstrap
@@ -31,7 +31,9 @@ apply_chainlit_session_guard()
 # run_until_complete call against the async profile callback on a live loop.
 apply_chat_profile_config_compat()
 
-app = FastAPI()
+# Chainlit serves its own UI/API. Disable FastAPI's unused interactive API
+# documentation and schema endpoints to reduce public attack surface.
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -60,12 +62,14 @@ async def serve_private_attachment(object_key: str, expires: int, signature: str
         # Do not reveal whether an object key exists to an unauthenticated caller.
         raise HTTPException(status_code=404, detail="Attachment not found.") from None
 
+    media_type, disposition, safe_headers = private_attachment_policy(path)
     return FileResponse(
         path,
-        media_type=attachment_media_type(path),
+        media_type=media_type,
         filename=path.name,
-        content_disposition_type="inline",
+        content_disposition_type=disposition,
         headers={
+            **safe_headers,
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
