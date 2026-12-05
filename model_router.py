@@ -54,10 +54,9 @@ def _completion_tokens_from_chunk(chunk: Any) -> int | None:
     token_count = _field_value(usage, "completion_tokens")
     if token_count is None:
         usage = _field_value(chunk, "usage_metadata")
-        token_count = (
-            _field_value(usage, "candidates_token_count")
-            or _field_value(usage, "candidatesTokenCount")
-        )
+        token_count = _field_value(usage, "candidates_token_count")
+        if token_count is None:
+            token_count = _field_value(usage, "candidatesTokenCount")
     if isinstance(token_count, int) and not isinstance(token_count, bool) and token_count >= 0:
         return token_count
     return None
@@ -405,28 +404,48 @@ class ModelRouter:
                     observe_chunk(chunk)
                     yield chunk, target.name
 
-                generation_elapsed = max(0.0, time.perf_counter() - generation_started_at)
+                provider_chunk_wait_seconds = 0.0
+                while True:
+                    next_chunk_started_at = time.perf_counter()
+                    try:
+                        chunk = await iterator.__anext__()
+                    except StopAsyncIteration:
+                        break
+                    provider_chunk_wait_seconds += (
+                        time.perf_counter() - next_chunk_started_at
+                    )
+                    observe_chunk(chunk)
+                    yield chunk, target.name
+
+                post_first_chunk_elapsed = max(
+                    0.0, time.perf_counter() - generation_started_at
+                )
                 total_elapsed = max(0.0, time.perf_counter() - started_at)
                 chars_per_second = (
-                    visible_output_chars / generation_elapsed
-                    if generation_elapsed > 0 else 0.0
+                    visible_output_chars / post_first_chunk_elapsed
+                    if post_first_chunk_elapsed > 0 else 0.0
                 )
                 if completion_tokens is None:
-                    token_metrics = "completion_tokens=unavailable tokens_per_second=unavailable"
+                    token_metrics = (
+                        "completion_tokens=unavailable "
+                        "provider_tokens_per_second=unavailable"
+                    )
                 else:
-                    tokens_per_second = (
-                        completion_tokens / generation_elapsed
-                        if generation_elapsed > 0 else 0.0
+                    provider_tokens_per_second = (
+                        completion_tokens / provider_chunk_wait_seconds
+                        if provider_chunk_wait_seconds > 0 else 0.0
                     )
                     token_metrics = (
                         f"completion_tokens={completion_tokens} "
-                        f"tokens_per_second={tokens_per_second:.2f}"
+                        f"provider_tokens_per_second={provider_tokens_per_second:.2f}"
                     )
                 print(
                     f"model stream completed: {target.name} "
-                    f"generation={generation_elapsed:.2f}s total={total_elapsed:.2f}s "
-                    f"chunks={chunk_count} output_chars={visible_output_chars} "
-                    f"chars_per_second={chars_per_second:.2f} {token_metrics}",
+                    f"post_first_chunk={post_first_chunk_elapsed:.2f}s "
+                    f"provider_chunk_wait={provider_chunk_wait_seconds:.2f}s "
+                    f"total={total_elapsed:.2f}s chunks={chunk_count} "
+                    f"output_chars={visible_output_chars} "
+                    f"stream_chars_per_second={chars_per_second:.2f} {token_metrics}",
                     flush=True,
                 )
                 return
