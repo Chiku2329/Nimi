@@ -247,10 +247,14 @@ def _google_news_rss_search(query):
         "https://news.google.com/rss/search",
         params={"q": query, "hl": "en", "gl": "US", "ceid": "US:en"},
         timeout=httpx.Timeout(SEARCH_TIMEOUT_SECONDS, connect=2.0),
-        follow_redirects=False,
+        follow_redirects=True,
         headers={"User-Agent": "NimiResearch/1.0"},
     )
     response.raise_for_status()
+    # Follow only redirects that remain on Google's News host. This handles
+    # canonical RSS redirects without accepting an unexpected redirect target.
+    if (urlsplit(str(response.url)).hostname or "").lower() != "news.google.com":
+        raise ValueError("Google News RSS redirected outside its expected host")
     if len(response.content) > 1_000_000:
         raise ValueError("news RSS response too large")
     from defusedxml import ElementTree as ET
@@ -341,8 +345,13 @@ def _search_text_unbounded(query):
     if os.environ.get("TAVILY_API_KEY", "").strip():
         providers.append(("tavily", lambda: _tavily_search(query)))
 
-    providers.append(("wikipedia", lambda: _wikipedia_search(query)))
-    if NEWS_QUERY_RE.search(query):
+    is_news_query = bool(NEWS_QUERY_RE.search(query))
+    # General reference pages are not evidence of current events. Keep them
+    # out of news-only searches so stale encyclopedia results cannot masquerade
+    # as current reporting when news providers are unavailable.
+    if not is_news_query:
+        providers.append(("wikipedia", lambda: _wikipedia_search(query)))
+    else:
         providers.append(("google_news_rss", lambda: _google_news_rss_search(query)))
     if ACADEMIC_QUERY_RE.search(query):
         providers.extend([
@@ -391,7 +400,16 @@ def _search_text_unbounded(query):
             except httpx.TimeoutException:
                 failures.append(f"{name}:timeout")
             except Exception as exc:
-                failures.append(f"{name}:{type(exc).__name__}")
+                # Log only exception classes and HTTP status codes. Never log
+                # provider exception messages, which may contain query text or URLs.
+                cause = exc.__cause__ or exc.__context__
+                detail = type(exc).__name__
+                if cause is not None and cause is not exc:
+                    detail += f"(cause={type(cause).__name__})"
+                    status = getattr(getattr(cause, "response", None), "status_code", None)
+                    if isinstance(status, int):
+                        detail += f"(status={status})"
+                failures.append(f"{name}:{detail}")
         for future in pending:
             name = futures[future]
             future.cancel()

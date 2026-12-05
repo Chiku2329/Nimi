@@ -118,6 +118,60 @@ class SearchProviderTests(unittest.TestCase):
         self.assertTrue(any("wikipedia:http_429" in str(call.args) for call in log.call_args_list))
         self.assertFalse(any("private test query" in str(call.args) for call in log.call_args_list))
 
+    def test_google_news_rss_follows_same_host_redirect(self):
+        request = httpx.Request("GET", "https://news.google.com/rss/search")
+        response = httpx.Response(
+            200,
+            request=request,
+            content=b'<?xml version="1.0"?><rss><channel><item>'
+                   b'<title>Redirected story</title><link>https://publisher.example/story</link>'
+                   b'<description>Current reporting</description></item></channel></rss>',
+        )
+        response.url = request.url
+        with patch("search_provider.httpx.get", return_value=response) as get:
+            rows = search_provider._google_news_rss_search("latest news test")
+        self.assertEqual(rows[0]["title"], "Redirected story")
+        self.assertTrue(get.call_args.kwargs["follow_redirects"])
+
+    def test_google_news_rss_rejects_redirect_outside_news_host(self):
+        request = httpx.Request("GET", "https://news.google.com/rss/search")
+        response = httpx.Response(200, request=request, content=b"<rss/>")
+        response.url = httpx.URL("https://example.org/redirected")
+        with patch("search_provider.httpx.get", return_value=response):
+            with self.assertRaisesRegex(ValueError, "outside its expected host"):
+                search_provider._google_news_rss_search("latest news test")
+
+    def test_news_queries_do_not_use_wikipedia_as_current_news(self):
+        with (
+            patch.object(search_provider, "_google_news_rss_search", return_value=[
+                {"title": "Current story", "href": "https://news.example/story",
+                 "provider": "Google News RSS"}
+            ]),
+            patch.object(search_provider, "_ddgs_search", return_value=[]),
+            patch.object(search_provider, "_wikipedia_search") as wiki,
+        ):
+            rows = search_provider.search_text("latest AI news")
+        wiki.assert_not_called()
+        self.assertEqual([row["title"] for row in rows], ["Current story"])
+
+    def test_ddgs_failure_diagnostic_omits_exception_message(self):
+        class WrappedError(Exception):
+            pass
+        class RootError(Exception):
+            pass
+        wrapped = WrappedError("private query https://private.example/path")
+        wrapped.__cause__ = RootError("sensitive details")
+        with (
+            patch.object(search_provider, "_wikipedia_search", return_value=[]),
+            patch.object(search_provider, "_ddgs_search", side_effect=wrapped),
+            patch("builtins.print") as log,
+        ):
+            search_provider.search_text("latest news")
+        output = " ".join(str(call.args) for call in log.call_args_list)
+        self.assertIn("ddgs:WrappedError(cause=RootError)", output)
+        self.assertNotIn("private query", output)
+        self.assertNotIn("private.example", output)
+
     def test_invalid_query_is_rejected_without_network(self):
         self.assertEqual(search_provider.search_text(""), [])
         self.assertEqual(search_provider.search_text("x" * 301), [])
