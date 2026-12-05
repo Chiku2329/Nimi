@@ -320,7 +320,14 @@ class ModelRouter:
                 stream = await target.client.chat.completions.create(
                     **params, model=target.model
                 )
+                stream_opened_elapsed = time.perf_counter() - started_at
+                print(
+                    f"model stream opened: {target.name} after "
+                    f"{stream_opened_elapsed:.2f}s; waiting for first chunk",
+                    flush=True,
+                )
                 iterator = stream.__aiter__()
+                first_chunk_started_at = time.perf_counter()
                 try:
                     first_chunk = await asyncio.wait_for(
                         iterator.__anext__(),
@@ -344,9 +351,12 @@ class ModelRouter:
                             )
                     raise
                 elapsed = time.perf_counter() - started_at
+                first_chunk_wait = time.perf_counter() - first_chunk_started_at
                 self._record_provider_success(target, elapsed)
                 print(
-                    f"model first chunk: {target.name} after {elapsed:.2f}s",
+                    f"model first chunk: {target.name} after {elapsed:.2f}s "
+                    f"(stream_open={stream_opened_elapsed:.2f}s, "
+                    f"first_chunk_wait={first_chunk_wait:.2f}s)",
                     flush=True,
                 )
                 emitted = True
