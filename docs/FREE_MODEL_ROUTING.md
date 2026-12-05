@@ -1,53 +1,47 @@
 # Nimi free model routing
 
-## Provider order
+## Automatic routing
 
-1. Google Gemini Flash (gemini-flash-latest) is the default primary model.
-2. Google Gemini Flash-Lite (gemini-flash-lite-latest) is the first fallback.
-3. Z.AI GLM-4.7-Flash (glm-4.7-flash) is the next optional free fallback.
-4. Ollama Cloud is optional and remains disabled unless its key is configured.
-5. OpenRouter's openrouter/free route is the final fallback and may only select free models.
+Nimi's automatic free routes are:
 
-Z.AI uses the OpenAI-compatible endpoint `https://api.z.ai/api/paas/v4`. Its
-official pricing lists GLM-4.7-Flash as free for input, cached input, and output.
-Do not substitute GLM-4.7-FlashX; that is a paid model.
+1. Google Gemini Flash-Lite (`gemini-flash-lite-latest`) is the default.
+2. Google Gemini Flash (`gemini-flash-latest`) is the second Gemini route.
+3. OpenRouter's `openrouter/free` route is included only when `OPENROUTER_API_KEY` is configured.
+
+The router may adapt the order of configured automatic routes after it has enough successful latency samples. An explicitly selected model is put first. Flash-Lite and Flash are both Google-hosted models; they are not independent provider services.
+
+## Manual-only routes
+
+- Z.AI GLM-4.7-Flash (`glm-4.7-flash`) is selectable manually only.
+- Ollama Cloud (`deepseek-v4.1-flash`) is selectable manually only and does not support Nimi's multi-turn tool replay flow.
+
+These routes are not automatic fallbacks. Do not silently add them to automatic routing.
 
 ## No-paid-model guarantee
 
-Nimi never accepts an OpenRouter model ID from a user setting or environment
-variable. The fallback model is hard-coded as openrouter/free; no paid model
-route or paid-model retry is configured. Z.AI is hard-coded to glm-4.7-flash.
-Do not replace either with a paid model.
+Nimi never accepts an arbitrary OpenRouter model ID from a user setting or environment variable. Its OpenRouter route is hard-coded as `openrouter/free`; no paid OpenRouter model ID or paid-model retry is configured. Ollama Cloud is manual-only and must not be used as an automatic fallback.
 
 ## Failover behavior
 
-- Retry/fail over on rate limits (429), transient network/timeouts, and temporary
-  provider/server errors (408, 409, 425, 5xx).
-- A 402 payment/quota response marks that provider unavailable for the current
-  request and moves to the next configured free provider; it is not retried
-  against the same provider.
-- Do not fail over on authentication, permission, malformed-request, or other
-  client errors (for example 400, 401, 403, 404).
-- Responses are streamed live; failover is attempted only if a provider fails
-  before its first chunk.
+- The router can fail over to the next configured free automatic route for temporary network errors, timeouts, empty streams, rate limits, and transient server errors.
+- A quick 5xx error may be retried once on the same route, but that retry shares the route's total first-response deadline; it does not restart the timeout.
+- A 402 billing/configuration response and non-transient client errors (for example 400, 401, 403, 404) are not retried or automatically failed over.
+- Responses are streamed live. Failover is attempted only before the first usable content or tool-call chunk; restarting after partial output could duplicate or contradict an answer.
 - Tool calls use the same provider order and server-side tool allowlists.
-- If all free providers are unavailable, Nimi returns its existing friendly
-  temporary-error message. No paid provider is attempted.
+- If all configured free routes fail, Nimi returns a temporary-unavailability message. It never switches to a paid model.
 
 ## Required environment variables
 
-- API_KEY: existing Google Gemini API key (unchanged).
-- ZAI_API_KEY: optional Z.AI API key. When set, enables GLM-4.7-Flash.
-- OLLAMA_API_KEY: optional Ollama Cloud key. Leave unset to disable it.
-- OPENROUTER_API_KEY: optional OpenRouter API key. Leave unset to disable it.
+- `API_KEY`: Google Gemini API key.
+- `OPENROUTER_API_KEY`: optional; enables the independent OpenRouter Free route.
+- `ZAI_API_KEY`: optional; enables manual-only Z.AI.
+- `OLLAMA_API_KEY`: optional; enables manual-only Ollama Cloud.
+- `OLLAMA_MODEL`: optional Ollama model override; defaults to `deepseek-v4.1-flash`.
 
-All keys are server-side secrets. Never put them in source control or expose
-them to the browser.
+All keys are server-side secrets. Never put them in source control or expose them to the browser.
 
 ## Operational limitations
 
-Free quotas and rate limits may change. Gemini quotas are project-level and
-vary by model and usage tier. Z.AI's public pricing page lists GLM-4.7-Flash
-token usage as free; account-level rate limits may still apply. OpenRouter's
-free route is also rate-limited and its available free models can change.
-This feature improves resilience; it cannot guarantee uninterrupted inference.
+Free quotas, provider capacity, and rate limits can change. Gemini Flash and Flash-Lite share Google's service availability. For an independent automatic fallback, configure `OPENROUTER_API_KEY`; the code pins that route to `openrouter/free`. OpenRouter's free route is also rate-limited and its available free models can change.
+
+No code can guarantee uninterrupted inference when every configured free provider is unavailable. Nimi should fail over within bounded deadlines, preserve the user's chat, and report temporary provider unavailability clearly rather than hanging or attempting a paid model.
