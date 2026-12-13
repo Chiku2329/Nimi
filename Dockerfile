@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH \
